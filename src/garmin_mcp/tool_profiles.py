@@ -176,6 +176,8 @@ TRAINING_TOOLS = CORE_TOOLS | frozenset(
         # training
         "get_acclimation",
         "get_cycling_ftp",
+        "get_power_zones",
+        "set_power_zones",
         "get_endurance_score",
         "get_fitnessage_data",
         "get_hill_score",
