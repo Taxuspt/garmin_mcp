@@ -428,6 +428,10 @@
       "description": "Get season-best Power Duration Curve across recent activities."
     },
     {
+      "name": "get_power_zones",
+      "description": "Get the user's saved power training zones and FTP per sport."
+    },
+    {
       "name": "get_pregnancy_summary",
       "description": "Get pregnancy summary data"
     },
@@ -668,6 +672,10 @@
       "description": "Set the perceived effort (RPE) for an activity."
     },
     {
+      "name": "set_power_zones",
+      "description": "Set the FTP and/or power-zone floors for one sport."
+    },
+    {
       "name": "unschedule_workout",
       "description": "Remove a scheduled workout from the Garmin Connect calendar"
     },
@@ -704,7 +712,7 @@
       "linux"
     ],
     "runtimes": {
-      "python": ">=3.10"
+      "python": ">=3.12"
     }
   }
 }

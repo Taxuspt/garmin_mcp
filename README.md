@@ -6,6 +6,15 @@ This Model Context Protocol (MCP) server connects to Garmin Connect and exposes 
 
 Garmin's API is accessed via the awesome [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) library.
 
+Requires **Python 3.12+** and uses **`garminconnect==0.3.19`**. This baseline includes
+the China-region authentication fixes missing from 0.3.2 (see [#257](https://github.com/Taxuspt/garmin_mcp/issues/257)
+and [#345](https://github.com/Taxuspt/garmin_mcp/issues/345)). Upgrade Python before
+updating an existing Python 3.10 or 3.11 installation.
+For Garmin Connect China, run `garmin-mcp-auth --is-cn` and set
+`GARMIN_IS_CN=true` in the MCP server environment as well.
+The upgraded library uses the Garmin profile time zone for default dates and
+timestamps supplied without a time zone.
+
 ## Features
 
 - List recent activities with pagination support
@@ -14,7 +23,7 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 - Access health metrics (steps, heart rate, sleep, stress, respiration)
 - View body composition data
 - Track training status and readiness
-- Access cycling FTP and lactate threshold metrics
+- Access cycling FTP and lactate threshold metrics; read and update per-sport FTP and power zones
 - Manage gear and equipment, including free-text notes returned by `get_gear`
 - Access workouts and training plans
 - Inspect detailed workout step structures, including repeat groups and swim pace targets
@@ -25,11 +34,11 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server implements **110+ tools** covering ~90% of the [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) library (v0.3.2):
+This MCP server implements **110+ tools** using the [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) library:
 
 - ✅ Activity Management (21 tools) - includes write tools for type, description, event type, perceived effort, feel, and exercise sets
 - ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools
-- ✅ Training & Performance (13 tools) - includes CTL/ATL/TSB, HRV, VO2 max, and respiration trends
+- ✅ Training & Performance (20 tools) - includes CTL/ATL/TSB, HRV, VO2 max, respiration trends, and power zones / FTP updates
 - ✅ Workouts (8 tools)
 - ✅ Devices (8 tools) - includes sending a workout to a device
 - ✅ Gear Management (5 tools)
@@ -115,7 +124,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 155 tools by default, which is a lot of context for an
+This server registers 159 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -138,7 +147,7 @@ stops the server at startup with the list of known profiles.
 | `health` | 53 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends |
 | `activities` | 41 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
 | `workouts` | 26 | Workout library, upload, schedule and delete; the high-level builders; the calendar |
-| `training` | 38 | Training status, load, effect, VO2max, FTP, lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
+| `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |
 
 Every profile also includes the identity and unit tools (`get_full_name`, `get_heart_rate_zones`, `get_unit_system`, `get_user_profile`, `get_userprofile_settings`), so the
@@ -501,6 +510,10 @@ directory, selected with the `GARMINTOKENS` environment variable.
 `GARMINTOKENS` defaults to `~/.garminconnect`. Point it somewhere else and the
 server reads and writes tokens there instead, leaving the default store
 untouched.
+
+The upgraded library rejects token paths through symlinks owned by a non-root
+user. If a symlinked token path is rejected, point `GARMINTOKENS` at the real
+directory instead.
 
 #### Step 1: Authenticate each account into its own directory
 
