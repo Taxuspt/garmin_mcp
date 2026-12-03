@@ -80,6 +80,10 @@
       "description": "Add hydration data"
     },
     {
+      "name": "add_jet_lag_trip",
+      "description": "Add a trip to Garmin's Jet Lag Adviser."
+    },
+    {
       "name": "add_weigh_in",
       "description": "Add a new weight measurement"
     },
@@ -134,6 +138,10 @@
     {
       "name": "delete_food_log",
       "description": "Delete a food log entry"
+    },
+    {
+      "name": "delete_jet_lag_trip",
+      "description": "Delete a trip from Garmin's Jet Lag Adviser."
     },
     {
       "name": "delete_weigh_ins",
@@ -378,6 +386,14 @@
     {
       "name": "get_inprogress_virtual_challenges",
       "description": "Get in-progress virtual challenges/expeditions"
+    },
+    {
+      "name": "get_jet_lag_status",
+      "description": "Get jet lag severity and the day's light, sleep and activity guidance."
+    },
+    {
+      "name": "get_jet_lag_trips",
+      "description": "Get the trips and flights in Garmin's Jet Lag Adviser."
     },
     {
       "name": "get_lactate_threshold",
@@ -680,6 +696,10 @@
       "description": "Update an existing custom food in the user's Garmin nutrition library"
     },
     {
+      "name": "update_jet_lag_trip",
+      "description": "Replace the flights of a trip in Garmin's Jet Lag Adviser."
+    },
+    {
       "name": "upload_course",
       "description": "Upload a GPX file as a Garmin Connect Course."
     },
@@ -704,7 +724,7 @@
       "linux"
     ],
     "runtimes": {
-      "python": ">=3.10"
+      "python": ">=3.12"
     }
   }
 }
