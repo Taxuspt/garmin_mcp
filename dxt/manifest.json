@@ -92,6 +92,14 @@
       "description": "Get total count of activities in the user's Garmin account"
     },
     {
+      "name": "create_calendar_event",
+      "description": "Add a race or other event to the Garmin Connect calendar"
+    },
+    {
+      "name": "create_calendar_note",
+      "description": "Add a note to a day on the Garmin Connect calendar"
+    },
+    {
       "name": "create_custom_food",
       "description": "Create a custom food in the user's Garmin nutrition library"
     },
@@ -122,6 +130,14 @@
     {
       "name": "delete_activity",
       "description": "Permanently delete an activity from Garmin Connect."
+    },
+    {
+      "name": "delete_calendar_event",
+      "description": "Delete a race or other event from the Garmin Connect calendar"
+    },
+    {
+      "name": "delete_calendar_note",
+      "description": "Delete a note from the Garmin Connect calendar"
     },
     {
       "name": "delete_course",
@@ -262,6 +278,10 @@
     {
       "name": "get_calendar_events",
       "description": "Get races and events on the Garmin Connect calendar between two dates"
+    },
+    {
+      "name": "get_calendar_notes",
+      "description": "Get the notes on the Garmin Connect calendar between two dates"
     },
     {
       "name": "get_course_details",
@@ -674,6 +694,14 @@
     {
       "name": "unschedule_workouts",
       "description": "Remove multiple scheduled workouts from the Garmin Connect calendar"
+    },
+    {
+      "name": "update_calendar_event",
+      "description": "Change a race or other event on the Garmin Connect calendar"
+    },
+    {
+      "name": "update_calendar_note",
+      "description": "Change or move a note on the Garmin Connect calendar"
     },
     {
       "name": "update_custom_food",

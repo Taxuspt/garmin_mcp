@@ -19,6 +19,8 @@ ADDITIVE_TOOLS = frozenset(
         "add_hydration_data",
         "add_weigh_in",
         "add_weigh_in_with_timestamps",
+        "create_calendar_event",
+        "create_calendar_note",
         "create_custom_food",
         "create_manual_activity",
         "create_run_interval_workout",
@@ -49,6 +51,8 @@ ADDITIVE_TOOLS = frozenset(
 DESTRUCTIVE_TOOLS = frozenset(
     {
         "delete_activity",
+        "delete_calendar_event",
+        "delete_calendar_note",
         "delete_course",
         "delete_custom_food",
         "delete_food_log",
@@ -71,6 +75,8 @@ DESTRUCTIVE_TOOLS = frozenset(
         "set_perceived_effort",
         "unschedule_workout",
         "unschedule_workouts",
+        "update_calendar_event",
+        "update_calendar_note",
         "update_custom_food",
     }
 )
@@ -80,7 +86,13 @@ DESTRUCTIVE_TOOLS = frozenset(
 # arguments. Batch scheduling can also upload an inline workout, so it is
 # intentionally excluded even though its existing-workout path is guarded.
 IDEMPOTENT_TOOLS = frozenset(
-    {"reschedule_workout", "schedule_week", "schedule_workout"}
+    {
+        "reschedule_workout",
+        "schedule_week",
+        "schedule_workout",
+        "update_calendar_event",
+        "update_calendar_note",
+    }
 )
 
 
@@ -122,6 +134,7 @@ READ_ONLY_TOOLS = frozenset(
         "get_body_battery_events",
         "get_body_composition",
         "get_calendar_events",
+        "get_calendar_notes",
         "get_course_details",
         "get_courses",
         "get_custom_food_serving_units",
