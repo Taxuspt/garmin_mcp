@@ -56,7 +56,9 @@ def test_mobile_login_consumes_ticket_in_selected_region(region_client, monkeypa
     assert client.di_refresh_token == "synthetic-refresh-token"
     # A successful DI exchange must not enter the JWT_WEB fallback which
     # produced the unresolved mobile.integration.garmin.com error for CN.
-    session.get.assert_not_called()
+    # 0.3.21 first opens the SSO sign-in page, so only SSO requests are allowed.
+    for call in session.get.call_args_list:
+        assert call.args[0].startswith(f"https://sso.{domain}/")
 
 
 def test_default_ticket_exchange_uses_selected_region(region_client, monkeypatch):
