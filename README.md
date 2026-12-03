@@ -6,7 +6,7 @@ This Model Context Protocol (MCP) server connects to Garmin Connect and exposes 
 
 Garmin's API is accessed via the awesome [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) library.
 
-Requires **Python 3.12+** and uses **`garminconnect==0.3.19`**. This baseline includes
+Requires **Python 3.12+** and uses **`garminconnect==0.3.21`**. This baseline includes
 the China-region authentication fixes missing from 0.3.2 (see [#257](https://github.com/Taxuspt/garmin_mcp/issues/257)
 and [#345](https://github.com/Taxuspt/garmin_mcp/issues/345)). Upgrade Python before
 updating an existing Python 3.10 or 3.11 installation.
@@ -124,7 +124,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 155 tools by default, which is a lot of context for an
+This server registers 162 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -144,7 +144,7 @@ stops the server at startup with the list of known profiles.
 | Profile | Tools | What it covers |
 |---|---:|---|
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
-| `health` | 53 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends |
+| `health` | 58 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends, jet lag |
 | `activities` | 41 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
 | `workouts` | 26 | Workout library, upload, schedule and delete; the high-level builders; the calendar |
 | `training` | 38 | Training status, load, effect, VO2max, FTP, lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |

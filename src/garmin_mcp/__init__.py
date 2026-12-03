@@ -35,6 +35,7 @@ from garmin_mcp import womens_health
 from garmin_mcp import nutrition
 from garmin_mcp import workout_builders
 from garmin_mcp import courses
+from garmin_mcp import jet_lag
 from garmin_mcp import activity_analysis
 from garmin_mcp import calendar_events
 from garmin_mcp.tool_annotations import annotations_for
@@ -812,6 +813,7 @@ def main():
     nutrition.configure(garmin_client)
     workout_builders.configure(garmin_client)
     courses.configure(garmin_client)
+    jet_lag.configure(garmin_client)
     activity_analysis.configure(garmin_client)
     calendar_events.configure(garmin_client)
 
@@ -853,6 +855,7 @@ def main():
     app = nutrition.register_tools(app)
     app = workout_builders.register_tools(app)
     app = courses.register_tools(app)
+    app = jet_lag.register_tools(app)
     app = activity_analysis.register_tools(app)
     app = calendar_events.register_tools(app)
 
