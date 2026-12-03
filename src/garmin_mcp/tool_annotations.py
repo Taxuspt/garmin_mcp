@@ -19,6 +19,7 @@ ADDITIVE_TOOLS = frozenset(
         "add_hydration_data",
         "add_weigh_in",
         "add_weigh_in_with_timestamps",
+        "copy_workout",
         "create_custom_food",
         "create_manual_activity",
         "create_run_interval_workout",
@@ -30,6 +31,7 @@ ADDITIVE_TOOLS = frozenset(
         "log_food",
         "push_workout_to_device",
         "request_reload",
+        "schedule_training_plan",
         "schedule_week",
         "schedule_workout",
         "schedule_workouts",
@@ -52,6 +54,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "delete_course",
         "delete_custom_food",
         "delete_food_log",
+        "delete_training_plan",
         "delete_weigh_ins",
         "delete_workout",
         "delete_workouts",
@@ -72,6 +75,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "unschedule_workout",
         "unschedule_workouts",
         "update_custom_food",
+        "update_workout",
     }
 )
 
@@ -80,7 +84,12 @@ DESTRUCTIVE_TOOLS = frozenset(
 # arguments. Batch scheduling can also upload an inline workout, so it is
 # intentionally excluded even though its existing-workout path is guarded.
 IDEMPOTENT_TOOLS = frozenset(
-    {"reschedule_workout", "schedule_week", "schedule_workout"}
+    {
+        "reschedule_workout",
+        "schedule_week",
+        "schedule_workout",
+        "update_workout",
+    }
 )
 
 
@@ -189,6 +198,7 @@ READ_ONLY_TOOLS = frozenset(
         "get_training_load_balance",
         "get_training_load_trend",
         "get_training_plan_workouts",
+        "get_training_plans",
         "get_training_readiness",
         "get_training_status",
         "get_unit_system",
@@ -203,6 +213,7 @@ READ_ONLY_TOOLS = frozenset(
         "get_workout_by_id",
         "get_workouts",
         "search_foods",
+        "search_training_plans",
     }
 )
 

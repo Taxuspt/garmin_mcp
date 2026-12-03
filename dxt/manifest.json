@@ -88,6 +88,10 @@
       "description": "Add a new weight measurement with specific timestamps"
     },
     {
+      "name": "copy_workout",
+      "description": "Copy a workout in the library under a new name"
+    },
+    {
       "name": "count_activities",
       "description": "Get total count of activities in the user's Garmin account"
     },
@@ -134,6 +138,10 @@
     {
       "name": "delete_food_log",
       "description": "Delete a food log entry"
+    },
+    {
+      "name": "delete_training_plan",
+      "description": "Remove a scheduled training plan and its workouts from the calendar"
     },
     {
       "name": "delete_weigh_ins",
@@ -532,6 +540,10 @@
       "description": "Compatibility alias for get_garmin_coach_workouts"
     },
     {
+      "name": "get_training_plans",
+      "description": "Get the training plans the user has scheduled, with their dates"
+    },
+    {
       "name": "get_training_readiness",
       "description": "Get training readiness data with curated metrics"
     },
@@ -608,6 +620,10 @@
       "description": "Move a scheduled workout to another date on the Garmin Connect calendar"
     },
     {
+      "name": "schedule_training_plan",
+      "description": "Put a ready-made training plan on the calendar"
+    },
+    {
       "name": "schedule_week",
       "description": "Schedule a list of workouts for the week in a single call."
     },
@@ -622,6 +638,10 @@
     {
       "name": "search_foods",
       "description": "Search Garmin's general food catalog (FatSecret + Garmin custom foods)"
+    },
+    {
+      "name": "search_training_plans",
+      "description": "Find Garmin's ready-made running plans for schedule_training_plan"
     },
     {
       "name": "set_activity_description",
@@ -680,6 +700,10 @@
       "description": "Update an existing custom food in the user's Garmin nutrition library"
     },
     {
+      "name": "update_workout",
+      "description": "Replace a workout in the library, keeping its ID and calendar dates"
+    },
+    {
       "name": "upload_course",
       "description": "Upload a GPX file as a Garmin Connect Course."
     },
@@ -704,7 +728,7 @@
       "linux"
     ],
     "runtimes": {
-      "python": ">=3.10"
+      "python": ">=3.12"
     }
   }
 }

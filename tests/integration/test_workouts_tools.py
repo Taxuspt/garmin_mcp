@@ -3435,3 +3435,79 @@ async def test_get_scheduled_workouts_handles_null_graphql_data(app_with_workout
     text = result[0][0].text
     assert "NoneType" not in text
     assert "No workouts scheduled" in text
+
+
+# --- editing workouts and training plans ------------------------------------
+
+PLAN = {
+    "trainingPlanId": 48,
+    "name": "5K",
+    "trainingSubType": {"subTypeKey": "5k"},
+    "trainingLevel": {"levelKey": "Beginner"},
+    "durationInWeeks": 12,
+    "startDate": "2027-08-02T00:00:00.0",
+    "endDate": "2027-10-24T00:00:00.0",
+}
+
+
+async def _text(app, tool, args):
+    return (await app.call_tool(tool, args))[0][0].text
+
+
+@pytest.mark.asyncio
+async def test_update_workout(app_with_workouts, mock_garmin_client):
+    step = {
+        "type": "ExecutableStepDTO",
+        "stepOrder": 1,
+        "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
+        "endConditionValue": 60.0,
+    }
+    workout = _running_workout_with_steps([step], name="Edited")
+    args = {"workout_id": 7, "workout_data": workout}
+    assert json.loads(await _text(app_with_workouts, "update_workout", args))["name"] == "Edited"
+    assert mock_garmin_client.update_workout.call_args.args[0] == 7
+
+
+@pytest.mark.asyncio
+async def test_update_workout_rejects_partial_data(app_with_workouts, mock_garmin_client):
+    args = {"workout_id": 7, "workout_data": {"workoutName": "Only a name"}}
+    assert "complete workout" in await _text(app_with_workouts, "update_workout", args)
+    mock_garmin_client.update_workout.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_copy_workout(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.copy_workout.return_value = {"workoutId": 8, "workoutName": "Copy"}
+    args = {"workout_id": 7, "name": "Copy"}
+    assert json.loads(await _text(app_with_workouts, "copy_workout", args))["workout_id"] == 8
+
+
+@pytest.mark.asyncio
+async def test_search_training_plans(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.search_training_plans.return_value = {"trainingPlanList": [PLAN]}
+    data = json.loads(await _text(app_with_workouts, "search_training_plans", {"goal": "5k"}))
+    assert data["plans"][0]["goal"] == "5k"
+    mock_garmin_client.search_training_plans.assert_called_once_with(
+        1, 100, categories="STATIC", types="Running", subTypes="5k"
+    )
+
+
+@pytest.mark.asyncio
+async def test_schedule_training_plan(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.schedule_training_plan.return_value = PLAN
+    args = {"plan_id": 4, "start_date": "2027-08-02"}
+    data = json.loads(await _text(app_with_workouts, "schedule_training_plan", args))
+    assert data["plan"]["end_date"] == "2027-10-24"
+
+
+@pytest.mark.asyncio
+async def test_delete_training_plan(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.get_training_plans.return_value = {"trainingPlanList": [PLAN]}
+    preview = json.loads(await _text(app_with_workouts, "delete_training_plan", {"plan_id": 48}))
+    assert preview["status"] == "needs_confirmation"
+    missing = await _text(app_with_workouts, "delete_training_plan", {"plan_id": 4, "confirm": True})
+    assert "No scheduled training plan" in missing
+    mock_garmin_client.delete_training_plan.assert_not_called()
+
+    await _text(app_with_workouts, "delete_training_plan", {"plan_id": 48, "confirm": True})
+    mock_garmin_client.delete_training_plan.assert_called_once_with(48)
