@@ -44,8 +44,10 @@ ADDITIVE_TOOLS = frozenset(
 
 
 # Tools that delete, replace, overwrite, or otherwise remove existing state.
-# Download tools write files and can overwrite an existing destination, so
-# they are deliberately not marked read-only either.
+# ``download_activity_file`` and ``download_course_gpx`` write a local file
+# and replace any file already at that path, so they are not read-only.
+# ``download_workout`` only returns the size of FIT bytes fetched from Garmin
+# and does not write a file; it stays in READ_ONLY_TOOLS.
 DESTRUCTIVE_TOOLS = frozenset(
     {
         "delete_activity",
@@ -57,7 +59,6 @@ DESTRUCTIVE_TOOLS = frozenset(
         "delete_workouts",
         "download_activity_file",
         "download_course_gpx",
-        "download_workout",
         "remove_gear_from_activity",
         "reschedule_workout",
         "set_activity_description",
@@ -76,11 +77,18 @@ DESTRUCTIVE_TOOLS = frozenset(
 )
 
 
-# These tools are explicitly documented as safe to repeat with the same
-# arguments. Batch scheduling can also upload an inline workout, so it is
-# intentionally excluded even though its existing-workout path is guarded.
+# These tools are safe to repeat with the same arguments.
+# ``schedule_workouts`` is intentionally excluded: an inline workout_data
+# uploads a new workout on every call, even though an existing workout id is
+# guarded. ``set_fit_download_dir`` rewrites one local config file; the same
+# path leaves that file and directory unchanged.
 IDEMPOTENT_TOOLS = frozenset(
-    {"reschedule_workout", "schedule_week", "schedule_workout"}
+    {
+        "reschedule_workout",
+        "schedule_week",
+        "schedule_workout",
+        "set_fit_download_dir",
+    }
 )
 
 
@@ -96,6 +104,7 @@ LOCAL_ONLY_TOOLS = frozenset({"set_fit_download_dir"})
 READ_ONLY_TOOLS = frozenset(
     {
         "count_activities",
+        "download_workout",
         "get_acclimation",
         "get_activities",
         "get_activities_by_date",
