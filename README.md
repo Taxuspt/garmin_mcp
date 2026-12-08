@@ -25,7 +25,7 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server registers **166 tools** across 17 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
+This MCP server registers **167 tools** across 17 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
 
 - ✅ Activity Management (23 tools) - includes write tools for type, description, event type, perceived effort, feel, and exercise sets
 - ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools and a compact lifestyle log over a date range
@@ -43,7 +43,7 @@ This MCP server registers **166 tools** across 17 functional modules using [pyth
 - ✅ Courses (5 tools) - list / get details / upload GPX as course / download GPX / delete course
 - ✅ Activity Analysis (4 tools) - FIT file parsing, resampled FIT streams, Power Duration Curve; requires power meter and/or Di2
 - ✅ Activity File Downloads (2 tools) - download activity files in FIT, GPX, TCX, or CSV format
-- ✅ Data Management (3 tools) - upload body composition, hydration, and blood pressure
+- ✅ Data Management (4 tools) - upload body composition, hydration, and blood pressure; delete a blood pressure reading
 - ✅ Calendar Events (1 tool) - scheduled activities, workouts, and events
 
 The tool list is generated from these registrations by `scripts/generate_dxt_tools.py` and included in `dxt/manifest.json`. Activity Analysis and Activity File Downloads share one module.
@@ -150,17 +150,18 @@ Some endpoints are not implemented due to performance or complexity consideratio
 - `upload_running_workout()`, `upload_cycling_workout()`, `upload_swimming_workout()` - Sport-specific workout uploads. Use `upload_workout()` for general workouts.
 
 **Maintenance & Destructive Operations:**
-- `delete_blood_pressure()` - Destructive operations require careful consideration.
-- `delete_activity()` is implemented with a confirmation gate: call once to
+- `delete_activity()` and `delete_blood_pressure()` are implemented with a confirmation gate: call once to
   preview, then again with `confirm=true` to delete. Deletions are logged to
-  stderr. There is no undo.
+  stderr. There is no undo. `delete_blood_pressure` takes the reading's
+  local date and its `version` from the preview; it re-reads the day
+  afterwards, because Garmin reports success even when nothing was deleted.
 - Internal/Auth methods: `login()`, `resume_login()`, `connectapi()`, `download()` - Handled automatically by the library.
 
 If you need any of these endpoints, please [open an issue](https://github.com/Taxuspt/garmin_mcp/issues).
 
 ## Tool Filtering
 
-This server registers 166 tools by default, which is a lot of context for an
+This server registers 167 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -180,7 +181,7 @@ stops the server at startup with the list of known profiles.
 | Profile | Tools | What it covers |
 |---|---:|---|
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
-| `health` | 56 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends |
+| `health` | 57 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends |
 | `activities` | 42 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
 | `workouts` | 29 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
 | `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
@@ -678,7 +679,7 @@ Your Garmin Connect credentials are read from environment variables:
 - `GARMIN_PASSWORD_FILE`: Path to a file containing your Garmin Connect password
 - `GARMIN_IS_CN`: Set to `true` to use Garmin Connect China (garmin.cn) instead of the international version (default: `false`)
 - `GARMIN_FIT_DOWNLOAD_DIR`: Default directory for downloaded activity files. When set, skips the first-run setup prompt in `download_activity_file`.
-- `GARMIN_TZ`: Your IANA time zone (e.g. `America/Los_Angeles`). `add_body_composition` and `set_blood_pressure` interpret timestamps without an offset in this zone; otherwise they use UTC, independent of the server's zone. A date-only body composition entry uses noon in this zone or UTC. An explicit offset (e.g. `2026-11-02T18:36:00-05:00`) takes precedence. Set `GARMIN_TZ` or provide an offset to preserve your local wall time and calendar day; noon UTC can be a different day in some time zones. With no timestamp, blood pressure uses the current time in `GARMIN_TZ` or UTC. `get_device_last_used` reports an offset and uses this zone if set, otherwise the server's zone.
+- `GARMIN_TZ`: Your IANA time zone (e.g. `America/Los_Angeles`). `add_body_composition`, `set_blood_pressure` and `add_weigh_in` interpret timestamps without an offset in this zone; otherwise they use UTC, independent of the server's zone. A date-only body composition entry uses noon in this zone or UTC. An explicit offset (e.g. `2026-11-02T18:36:00-05:00`) takes precedence. Set `GARMIN_TZ` or provide an offset to preserve your local wall time and calendar day; noon UTC can be a different day in some time zones. With no timestamp, blood pressure and `add_weigh_in` use the current time in `GARMIN_TZ` or UTC. `get_device_last_used` reports an offset and uses this zone if set, otherwise the server's zone.
 - `GARMIN_FIT_CONFIG`: Path to the persisted download-directory config file (default: `~/.garminconnect_fit_config.json`).
 
 File-based secrets are useful in certain environments, such as inside a Docker container. Note that you cannot set both `GARMIN_EMAIL` and `GARMIN_EMAIL_FILE`, similarly you cannot set both `GARMIN_PASSWORD` and `GARMIN_PASSWORD_FILE`.

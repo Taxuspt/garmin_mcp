@@ -128,6 +128,10 @@
       "description": "Permanently delete an activity from Garmin Connect."
     },
     {
+      "name": "delete_blood_pressure",
+      "description": "Permanently delete one blood pressure reading."
+    },
+    {
       "name": "delete_course",
       "description": "Delete a course from Garmin Connect."
     },

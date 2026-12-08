@@ -5,6 +5,7 @@ import json
 import datetime
 from typing import Any, Dict, List, Optional, Union
 
+from garmin_mcp.local_time import resolve_local_time
 from garmin_mcp.write_errors import WriteTracker
 
 # The garmin_client will be set by the main file
@@ -210,27 +211,44 @@ def register_tools(app):
             return f"Error deleting weight measurements: {str(e)}"
 
     @app.tool()
-    async def add_weigh_in(weight: float, unit_key: str = "kg") -> str:
+    async def add_weigh_in(
+        weight: float, unit_key: str = "kg", timestamp: Optional[str] = None
+    ) -> str:
         """Add a new weight measurement
 
         Args:
             weight: Weight value
             unit_key: Unit of weight ('kg' or 'lbs'; 'lb' is accepted as an alias)
+            timestamp: When the weigh-in was taken, as YYYY-MM-DDTHH:MM[:SS]
+                with an optional UTC offset. Without an offset, GARMIN_TZ is
+                used if set, otherwise UTC. Defaults to now in that zone.
+                Send an offset (e.g. 2026-11-02T07:05:00-05:00) so the weigh-in
+                lands on your local day and wall time.
         """
         tracker = WriteTracker("add_weigh_in", "Error adding weight measurement")
         try:
             unit_key = unit_key.strip().lower()
             if unit_key == "lb":
                 unit_key = "lbs"
+            measured_at = resolve_local_time(timestamp)
+            # garminconnect keeps the offset-aware wall time as local and
+            # converts it to GMT itself.
             send = garmin_client.add_weigh_in  # waits for the login
             tracker.sending()
-            result = send(weight=weight, unitKey=unit_key)
+            send(
+                weight=weight,
+                unitKey=unit_key,
+                timestamp=measured_at.isoformat(timespec="seconds"),
+            )
             tracker.committed()
-            # Return structured response
             return json.dumps({
                 "status": "success",
                 "weight": weight,
                 "unit": unit_key,
+                "timestamp_local": measured_at.isoformat(timespec="seconds"),
+                "timestamp_gmt": measured_at.astimezone(
+                    datetime.timezone.utc
+                ).isoformat(timespec="seconds"),
                 "message": "Weight measurement added successfully"
             }, indent=2)
         except Exception as e:
