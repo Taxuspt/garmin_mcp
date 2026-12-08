@@ -458,10 +458,10 @@ async def test_get_activity_fit_messages_describes_field_aliases(
     }
     assert aliases["record.strap_heart_rate"]["raw"] == "unknown_144"
     assert aliases["record.strap_heart_rate"]["confidence"] == "confirmed"
-    assert aliases["record.strap_heart_rate"]["confirmed_on"] == [
-        {"garmin_product": 4536, "software_version": 24.13},
-        {"garmin_product": 4536, "software_version": 24.14},
-    ]
+    assert [
+        entry["firmware"]
+        for entry in aliases["record.strap_heart_rate"]["confirmed_on"]
+    ] == ["24.13", "24.14", "24.16", "24.20"]
     assert aliases["record.strap_heart_rate"]["unconfirmed_firmware"] is False
     assert aliases["record.performance_condition"]["raw"] == "unknown_90"
 
@@ -623,6 +623,31 @@ async def test_get_activity_fit_messages_names_firstbeat_message_fields(
         "anaerobic_training_load": pytest.approx(32.2158, abs=1e-4),
     }
     assert data["field_aliases"]["unknown_140.unknown_7"]["candidate_name"] == "vo2max"
+
+
+@pytest.mark.asyncio
+async def test_get_activity_fit_messages_confirms_aliases_on_fw_24_20(
+    app_with_activity_analysis, mock_garmin_client
+):
+    """FIT software_version 2420 decodes to 24.2; that is fw 24.20."""
+    mock_garmin_client.download_activity.return_value = b"\x00" * 20
+
+    text = await _call_fit_messages(
+        app_with_activity_analysis,
+        [_make_creator_device_info(software_version=24.2)] + _make_run_records(),
+        {"message_types": ["record"], "include_records": True},
+    )
+
+    aliases = json.loads(text)["field_aliases"]
+    assert aliases["record.strap_heart_rate"]["unconfirmed_firmware"] is False
+    assert "on fw 24.20" in aliases["record.strap_heart_rate"]["evidence"]
+
+    text = await _call_fit_messages(
+        app_with_activity_analysis,
+        [_make_creator_device_info(software_version=24.2)],
+        {"output_format": "device_summary"},
+    )
+    assert json.loads(text)["creator"]["firmware"] == "24.20"
 
 
 @pytest.mark.asyncio
