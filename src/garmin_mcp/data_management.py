@@ -3,6 +3,7 @@ Data management functions for Garmin Connect MCP Server
 """
 import json
 import math
+import sys
 import datetime
 from typing import Any, Dict, List, Optional, Union
 
@@ -128,6 +129,103 @@ def register_tools(app):
         except Exception as e:
             return f"Error setting blood pressure values: {str(e)}"
     
+    @app.tool()
+    async def delete_blood_pressure(
+        date: str, version: Optional[int] = None, confirm: bool = False
+    ) -> str:
+        """Permanently delete one blood pressure reading.
+
+        This cannot be undone. Call once with confirm=false (the default) to
+        list the readings on the date, each with its version. Then call again
+        with that version and confirm=true to delete one reading.
+
+        Args:
+            date: The reading's LOCAL calendar date (the date part of its
+                measurementTimestampLocal), YYYY-MM-DD. Garmin files readings
+                under their local date, not their GMT date.
+            version: The reading's version, from the preview or from
+                get_blood_pressure. Required with confirm=true.
+            confirm: Must be true to actually delete. Default false returns a preview.
+        """
+        def readings_on(day):
+            data = garmin_client.get_blood_pressure(day, day) or {}
+            return [
+                m
+                for summary in data.get("measurementSummaries") or []
+                for m in summary.get("measurements") or []
+            ]
+
+        def describe(m):
+            return {
+                key: m.get(key)
+                for key in (
+                    "version", "systolic", "diastolic", "pulse", "notes",
+                    "sourceType", "measurementTimestampLocal",
+                    "measurementTimestampGMT",
+                )
+            }
+
+        try:
+            datetime.date.fromisoformat(date)
+        except (TypeError, ValueError):
+            return f"Invalid date {date!r}: use YYYY-MM-DD"
+
+        try:
+            readings = readings_on(date)
+            if not confirm:
+                return json.dumps({
+                    "status": "needs_confirmation" if readings else "nothing_to_delete",
+                    "date": date,
+                    "readings": [describe(m) for m in readings],
+                    "message": (
+                        "Deleting a reading is permanent and cannot be undone. "
+                        "Call again with the reading's version and confirm=true."
+                        if readings else
+                        f"No blood pressure readings are filed under {date}. "
+                        "Use the reading's local date."
+                    ),
+                }, indent=2)
+
+            if version is None:
+                return "version is required with confirm=true: call with confirm=false to list the readings."
+            target = next((m for m in readings if m.get("version") == version), None)
+            if target is None:
+                return json.dumps({
+                    "status": "not_found",
+                    "date": date,
+                    "version": version,
+                    "readings": [describe(m) for m in readings],
+                    "message": (
+                        f"No reading with version {version} is filed under {date}; "
+                        "nothing was deleted. Check the version, and use the "
+                        "reading's local date."
+                    ),
+                }, indent=2)
+
+            garmin_client.delete_blood_pressure(str(version), date)
+            # Garmin answers {} even when the date doesn't match and nothing
+            # is deleted, so confirm the reading is gone.
+            if any(m.get("version") == version for m in readings_on(date)):
+                return json.dumps({
+                    "status": "not_deleted",
+                    "date": date,
+                    "reading": describe(target),
+                    "message": "Garmin accepted the request but the reading is still there.",
+                }, indent=2)
+            print(
+                f"delete_blood_pressure: deleted version {version} on {date} "
+                f"at {datetime.datetime.now(datetime.timezone.utc).isoformat()}",
+                file=sys.stderr,
+            )
+            return json.dumps({
+                "status": "deleted",
+                "date": date,
+                "reading": describe(target),
+                "message": "Blood pressure reading permanently deleted.",
+            }, indent=2)
+        except Exception as e:
+            return f"Error deleting blood pressure reading: {str(e)}"
+
     @app.tool()
     async def add_hydration_data(
         value_in_ml: int,
