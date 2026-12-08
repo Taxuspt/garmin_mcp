@@ -202,8 +202,29 @@ _FIT_PROFILE_ADDITIONS = {
 # mappings match a Garmin Connect value; "likely" ones rest on how the field
 # behaves. Both rename the field. "candidate" mappings keep unknown_<n> and
 # are only reported as a candidate_name.
-_FENIX_8_FW_24_13 = {"garmin_product": 4536, "software_version": 24.13}
-_FENIX_8_FW_24_14 = {"garmin_product": 4536, "software_version": 24.14}  # beta
+
+
+def _fit_firmware_label(software_version: Any) -> Optional[str]:
+    """FIT stores firmware x100 (2420), so the decoded 24.2 is fw 24.20."""
+    if isinstance(software_version, (int, float)) and not isinstance(
+        software_version, bool
+    ):
+        return f"{software_version:.2f}"
+    return None
+
+
+def _fenix_8(software_version: float) -> Dict[str, Any]:
+    return {
+        "garmin_product": 4536,
+        "software_version": software_version,
+        "firmware": _fit_firmware_label(software_version),
+    }
+
+
+_FENIX_8_FW_24_13 = _fenix_8(24.13)
+_FENIX_8_FW_24_14 = _fenix_8(24.14)  # beta
+_FENIX_8_FW_24_16 = _fenix_8(24.16)
+_FENIX_8_FW_24_20 = _fenix_8(24.20)
 _FENIX_8_BOTH = [_FENIX_8_FW_24_13, _FENIX_8_FW_24_14]
 
 def _details_match(
@@ -433,6 +454,58 @@ _FIT_OBSERVED_FIELDS = {
     },
 }
 
+
+# Rechecked on 2026-12-08 the same way as above on every fenix 8 activity
+# recorded on fw 24.16 (2026-11-10 to 11-19) and fw 24.20 (11-19 to 12-06):
+# (activities on 24.16, activities on 24.20) where the field was present.
+_FENIX_8_RECHECK_24_16_24_20 = {
+    ("record", 90): (7, 12),
+    ("record", 137): (9, 13),
+    ("record", 138): (9, 13),
+    ("record", 140): (5, 11),
+    ("record", 143): (12, 17),
+    ("record", 146): (7, 11),
+    ("record", 147): (7, 11),
+    ("record", 136): (12, 17),
+    ("record", 144): (12, 17),
+    ("unknown_140", 37): (12, 17),
+    ("unknown_140", 3): (12, 17),
+    ("unknown_140", 38): (12, 17),
+    ("unknown_140", 4): (12, 17),
+    ("unknown_140", 17): (12, 17),
+    ("unknown_140", 20): (12, 17),
+    ("session", 205): (9, 13),
+    ("session", 206): (9, 13),
+    ("session", 207): (9, 13),
+    ("session", 215): (12, 17),
+    ("session", 216): (12, 17),
+}
+for _key, (_on_24_16, _on_24_20) in _FENIX_8_RECHECK_24_16_24_20.items():
+    _spec = _FIT_OBSERVED_FIELDS[_key]
+    _spec["evidence"] += (
+        f" Holds on {_on_24_16} activities on fw 24.16 and {_on_24_20} on "
+        "fw 24.20."
+    )
+    _spec["confirmed_on"] = list(_spec["confirmed_on"]) + [
+        _FENIX_8_FW_24_16,
+        _FENIX_8_FW_24_20,
+    ]
+_FIT_OBSERVED_FIELDS[("record", 136)]["evidence"] += (
+    " On fw 24.20 it equals heart_rate on all 7,406 samples of a run without "
+    "a strap (2026-12-05) and on the first 61 samples of a treadmill run, "
+    "before the strap connected (11-25)."
+)
+_FIT_OBSERVED_FIELDS[("record", 144)]["evidence"] += (
+    " There heart_rate equals it on 94% of samples with a strap on; all but "
+    "one of the rest equal wrist_heart_rate, where the watch used the wrist "
+    "sensor instead (mostly in an activity's first minutes; once for 22 "
+    "minutes, 2026-12-06)."
+)
+_FIT_OBSERVED_FIELDS[("session", 216)]["evidence"] += (
+    " On three fw 24.16 activities the last record body_battery is one "
+    "higher; end minus begin still equals differenceBodyBattery."
+)
+del _key, _on_24_16, _on_24_20, _spec
 
 def _fit_field_spec(field: Any, message: Any) -> Optional[Dict[str, Any]]:
     """Return the newer-profile or observed definition of an unknown field."""
@@ -793,6 +866,7 @@ def _fit_creator_device(fit_messages: List[Any]) -> Optional[Dict[str, Any]]:
             return {
                 "garmin_product": values.get("garmin_product"),
                 "software_version": values.get("software_version"),
+                "firmware": _fit_firmware_label(values.get("software_version")),
             }
     return None
 
