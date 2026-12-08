@@ -637,6 +637,15 @@ def _serialize_fit_field(field: Any, message: Any = None) -> Dict[str, Any]:
         ):
             value = value / scale
 
+    # fitparse decodes FIT date_time fields as naive UTC datetimes. Label them,
+    # so they can't be read as local time. local_date_time fields
+    # (local_timestamp) are the watch's wall clock and stay unlabeled.
+    if (
+        isinstance(value, datetime.datetime)
+        and value.tzinfo is None
+        and getattr(getattr(field, "type", None), "name", None) == "date_time"
+    ):
+        value = value.replace(tzinfo=datetime.timezone.utc)
     serialized: Dict[str, Any] = {
         "name": _fit_field_name(field, message),
         "value": _json_safe_fit_value(value),
@@ -820,6 +829,20 @@ def _describe_fit_field_alias(
 # are reported by number only.
 _GARMIN_PRODUCT_NAMES = {1570: "tempe", 4536: "fenix 8", 4607: "HRM 600"}
 
+# device_info.device_type is ble_device_type when source_type is
+# bluetooth_low_energy (Garmin FIT SDK profile 21.223). fitparse's profile
+# predates the subfield and leaves the number.
+_FIT_BLE_DEVICE_TYPES = {
+    0: "connected_gps",
+    1: "heart_rate",
+    2: "bike_power",
+    3: "bike_speed_cadence",
+    4: "bike_speed",
+    5: "bike_cadence",
+    6: "footpod",
+    7: "bike_trainer",
+}
+
 # With wrist heart rate off, a fenix 8 rewrote the strap's device_info every
 # 1 to 3 seconds; announcements this close together are one connection.
 _FIT_SENSOR_STREAM_GAP_S = 3
@@ -974,8 +997,16 @@ def _summarize_fit_devices(
 
     def sensor_type(values: Dict[str, Any]) -> Any:
         for name in ("antplus_device_type", "ble_device_type", "device_type"):
-            if values.get(name) is not None:
-                return values[name]
+            value = values.get(name)
+            if value is None:
+                continue
+            if (
+                values.get("source_type") == "bluetooth_low_energy"
+                and isinstance(value, int)
+                and not isinstance(value, bool)
+            ):
+                return _FIT_BLE_DEVICE_TYPES.get(value, value)
+            return value
         return None
 
     external = [
@@ -1058,6 +1089,13 @@ def _summarize_fit_devices(
         if "product" in row:
             serials_by_product.setdefault(row["product"], set()).add(
                 row["serial_number"]
+            )
+    for row in sensors:
+        if row["serial_number"] is not None and len(row["device_indexes"]) > 1:
+            notes.append(
+                f"Serial {row['serial_number']} reports on device indexes "
+                f"{', '.join(str(i) for i in row['device_indexes'])} "
+                f"({row['source_type']}/{row['sensor_type']})."
             )
     for serial, sources in sources_by_serial.items():
         if len(sources) > 1:

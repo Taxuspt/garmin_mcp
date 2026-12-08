@@ -71,6 +71,12 @@ def _make_generic_fit_message(name, fields, global_message_number=None):
         field.field_def = Mock(def_num=definition_number)
         if field_name == "category":
             field.type = activity_analysis.FIT_FIELD_TYPES["exercise_category"]
+        elif field_name in ("timestamp", "local_timestamp"):
+            # fitparse decodes both as naive datetimes; only the type says
+            # which is UTC (date_time) and which is watch-local.
+            field.type = activity_analysis.FIT_FIELD_TYPES[
+                "date_time" if field_name == "timestamp" else "local_date_time"
+            ]
         else:
             del field.type
         del field.raw_value
@@ -664,7 +670,7 @@ async def test_get_activity_fit_messages_selects_fields_by_alias(
             },
         )
         assert json.loads(text)["messages"][0]["fields"] == {
-            "timestamp": "2026-10-26T13:41:50",
+            "timestamp": "2026-10-26T13:41:50+00:00",
             "strap_heart_rate": 151,
         }
 
@@ -699,18 +705,18 @@ async def test_get_activity_fit_messages_compact_selected_fields(
     }
     assert [m["fields"] for m in data["messages"]] == [
         {
-            "timestamp": "2026-10-26T13:41:50",
+            "timestamp": "2026-10-26T13:41:50+00:00",
             "heart_rate": 151,
             "enhanced_respiration_rate": 34.12,
             "strap_heart_rate": 151,
         },
         {
-            "timestamp": "2026-10-26T13:41:51",
+            "timestamp": "2026-10-26T13:41:51+00:00",
             "heart_rate": 152,
             "enhanced_respiration_rate": 33.98,
             "strap_heart_rate": 152,
         },
-        {"timestamp": "2026-10-26T13:41:52", "heart_rate": 152},
+        {"timestamp": "2026-10-26T13:41:52+00:00", "heart_rate": 152},
     ]
 
 
@@ -737,9 +743,9 @@ async def test_get_activity_fit_messages_columnar_pads_missing_values(
         "record": {
             "message_index": [0, 1, 2],
             "timestamp": [
-                "2026-10-26T13:41:50",
-                "2026-10-26T13:41:51",
-                "2026-10-26T13:41:52",
+                "2026-10-26T13:41:50+00:00",
+                "2026-10-26T13:41:51+00:00",
+                "2026-10-26T13:41:52+00:00",
             ],
             "heart_rate": [151, 152, 152],
             "enhanced_respiration_rate": [34.12, 33.98, None],
@@ -998,6 +1004,8 @@ async def test_get_activity_fit_messages_device_summary_counts_reconnects(
     # The closing burst is not a connect.
     secondary = sensors[(83951642, "bluetooth_low_energy")]
     assert secondary["connects"] == 1 and secondary["present_at_end"] is True
+    # BLE device_type 1 is the FIT SDK's ble_device_type heart_rate.
+    assert secondary["sensor_type"] == "heart_rate"
     assert data["creator"]["product_name"] == "fenix 8"
     assert data["heart_rate"] == {
         "records": 3,
@@ -1059,6 +1067,57 @@ async def test_get_activity_fit_messages_device_summary_merges_sensor_streams(
     assert strap["first_seen_local"] == "2026-11-01T12:23:58-05:00"
     assert strap["last_seen_gmt"] == "2026-11-01T17:28:59+00:00"
     assert strap["last_seen_local"] == "2026-11-01T12:28:59-05:00"
+
+
+@pytest.mark.asyncio
+async def test_get_activity_fit_messages_device_summary_notes_device_indexes(
+    app_with_activity_analysis, mock_garmin_client
+):
+    """One serial on two BLE device indexes is one row with a note."""
+    mock_garmin_client.download_activity.return_value = b"\x00" * 20
+    # Shaped like activity 24904616471 (2026-10-30): HRM 600 83951642 on 4 and 5.
+    messages = [
+        _make_creator_device_info(ts="2026-10-30T12:37:00"),
+        _make_sensor_device_info("2026-10-30T12:37:00", 3, "bluetooth_low_energy", 3611680303, battery=86),
+        _make_sensor_device_info("2026-10-30T12:37:00", 4, "bluetooth_low_energy", 83951642, battery=86),
+        _make_sensor_device_info("2026-10-30T12:37:00", 5, "bluetooth_low_energy", 83951642, battery=86),
+    ]
+
+    text = await _call_fit_messages(
+        app_with_activity_analysis, messages, {"output_format": "device_summary"}
+    )
+
+    data = json.loads(text)
+    rows = {s["serial_number"]: s for s in data["sensors"]}
+    assert rows[83951642]["device_indexes"] == [4, 5]
+    assert rows[83951642]["sensor_type"] == "heart_rate"
+    assert (
+        "Serial 83951642 reports on device indexes 4, 5 "
+        "(bluetooth_low_energy/heart_rate)." in data["notes"]
+    )
+    assert not any("3611680303 reports on device" in n for n in data["notes"])
+
+
+@pytest.mark.asyncio
+async def test_get_activity_fit_messages_labels_utc_timestamps_only(
+    app_with_activity_analysis, mock_garmin_client
+):
+    """timestamp is UTC and says so; local_timestamp is watch wall time."""
+    mock_garmin_client.download_activity.return_value = b"\x00" * 20
+    messages = [
+        _make_generic_fit_message("activity", [
+            (253, "timestamp", datetime.datetime(2026, 10, 30, 12, 37), None),
+            (5, "local_timestamp", datetime.datetime(2026, 10, 30, 8, 37), None),
+        ]),
+    ]
+
+    text = await _call_fit_messages(
+        app_with_activity_analysis, messages, {"output_format": "columnar"}
+    )
+
+    columns = json.loads(text)["columns"]["activity"]
+    assert columns["timestamp"] == ["2026-10-30T12:37:00+00:00"]
+    assert columns["local_timestamp"] == ["2026-10-30T08:37:00"]
 
 
 @pytest.mark.parametrize(
