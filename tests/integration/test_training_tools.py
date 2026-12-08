@@ -931,6 +931,8 @@ async def test_get_vo2max_trend_carries_forward_activity_day_values(
     assert data["data_points"] == 4
     assert data["first_vo2_max"] == 47.6
     assert data["latest_vo2_max"] == 48.7
+    # 01-16 is carried forward; the last recompute was 01-15.
+    assert data["latest_measured_date"] == "2024-01-15"
     assert data["change"] == 1.1
     assert data["trend"] == [
         {"date": "2024-01-13", "vo2_max": 47.6, "source": "get_max_metrics"},

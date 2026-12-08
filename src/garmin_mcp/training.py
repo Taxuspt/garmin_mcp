@@ -1584,7 +1584,8 @@ def register_tools(app):
         activity). Days in between carry the last known value forward and are marked
         with "carried_forward": true, matching the trend chart in Garmin Connect.
         Dated status values retain their measurement date. data_points counts
-        displayed days, including carried-forward values.
+        displayed days, including carried-forward values. latest_measured_date
+        is the last recompute day, which can fall before start_date.
 
         If historical values are unavailable, the current profile estimate is returned
         separately and is not represented as a historical trend point.
@@ -1697,10 +1698,11 @@ def register_tools(app):
             current += datetime.timedelta(days=1)
 
         def summarize(series_sport):
-            trend = [
-                entry for entry in _build_vo2_trend_series(histories[series_sport], end)
-                if entry["date"] >= start_date
-            ]
+            series = _build_vo2_trend_series(histories[series_sport], end)
+            trend = [entry for entry in series if entry["date"] >= start_date]
+            # The last real recompute, which can precede the range when the
+            # whole range is carried forward.
+            measured = [entry for entry in series if not entry.get("carried_forward")]
             first_vo2 = trend[0]["vo2_max"] if trend else None
             latest_vo2 = trend[-1]["vo2_max"] if trend else None
             change = (
@@ -1712,6 +1714,7 @@ def register_tools(app):
                 "data_points": len(trend),
                 "first_vo2_max": first_vo2,
                 "latest_vo2_max": latest_vo2,
+                "latest_measured_date": measured[-1]["date"] if measured else None,
                 "change": change,
                 "trend": trend,
             }
