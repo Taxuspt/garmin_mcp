@@ -10,6 +10,7 @@ Tests tools from:
 - womens_health (3 tools)
 Total: 26 tools. Recent activity listing is tested with activity_management.
 """
+import datetime as dt
 import json
 import logging
 import requests
@@ -466,7 +467,11 @@ async def test_add_weigh_in_tool(app_with_weight, mock_garmin_client):
         {"weight": 70.5, "unit_key": "kg"}
     )
     assert result is not None
-    mock_garmin_client.add_weigh_in.assert_called_once_with(weight=70.5, unitKey="kg")
+    kwargs = mock_garmin_client.add_weigh_in.call_args.kwargs
+    assert kwargs["weight"] == 70.5
+    assert kwargs["unitKey"] == "kg"
+    # Defaults to now, offset-aware, so garminconnect doesn't read it in the host's zone.
+    assert dt.datetime.fromisoformat(kwargs["timestamp"]).tzinfo is not None
 
 
 @pytest.mark.asyncio

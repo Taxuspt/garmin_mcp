@@ -50,6 +50,7 @@ ADDITIVE_TOOLS = frozenset(
 DESTRUCTIVE_TOOLS = frozenset(
     {
         "delete_activity",
+        "delete_blood_pressure",
         "delete_course",
         "delete_custom_food",
         "delete_food_log",
