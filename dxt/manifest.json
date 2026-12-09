@@ -656,6 +656,10 @@
       "description": "Set blood pressure values"
     },
     {
+      "name": "set_course_privacy",
+      "description": "Set a Garmin Connect course's visibility (public or private)."
+    },
+    {
       "name": "set_fit_download_dir",
       "description": "Set and persist the default directory for downloaded activity files."
     },

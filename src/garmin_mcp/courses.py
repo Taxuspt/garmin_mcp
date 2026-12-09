@@ -73,6 +73,15 @@ _ACTIVITY_TYPE_IDS = {
 }
 
 
+# Garmin Connect course visibility values (course-service `rulePK`).
+_COURSE_PRIVACY_RULES = {
+    "public": 1,
+    "private": 2,
+    "group": 4,
+}
+_COURSE_PRIVACY_NAMES = {value: key for key, value in _COURSE_PRIVACY_RULES.items()}
+
+
 def _build_course_payload(
     parsed_skeleton: Dict[str, Any],
     course_name: str,
@@ -502,5 +511,85 @@ def register_tools(app):
             )
         except Exception as e:
             return f"Error deleting course: {str(e)}"
+
+    @app.tool()
+    async def set_course_privacy(course_id: int, visibility: str) -> str:
+        """Set a Garmin Connect course's visibility (public or private).
+
+        Garmin stores course visibility as `rulePK` on the course record
+        (1 = public, 2 = private, 4 = group). This reads the full course,
+        changes only that field, and writes it back, so the track and any
+        course points (e.g. aid stations) are preserved.
+
+        Args:
+            course_id: ID of the course (from get_courses).
+            visibility: "public" or "private" ("group" also accepted).
+        """
+        try:
+            rule_pk = _COURSE_PRIVACY_RULES.get(visibility.strip().lower())
+            if rule_pk is None:
+                return (
+                    f"Error: unknown visibility '{visibility}'. "
+                    "Supported: public, private, group."
+                )
+
+            data = garmin_client.client.connectapi(f"/course-service/course/{course_id}")
+            if not isinstance(data, dict) or not data.get("courseId"):
+                return f"Error: course {course_id} not found."
+
+            before_pk = data.get("rulePK")
+            before = _COURSE_PRIVACY_NAMES.get(before_pk, str(before_pk))
+            if before_pk == rule_pk:
+                return json.dumps(
+                    {
+                        "status": "success",
+                        "course_id": course_id,
+                        "name": data.get("courseName"),
+                        "visibility": before,
+                        "rule_pk": before_pk,
+                        "message": f"Course {course_id} is already {before}; nothing changed.",
+                    },
+                    indent=2,
+                )
+
+            data["rulePK"] = rule_pk
+            garmin_client.client.put(
+                "connectapi",
+                f"/course-service/course/{course_id}",
+                json=data,
+                api=True,
+            )
+
+            verify = garmin_client.client.connectapi(f"/course-service/course/{course_id}")
+            after_pk = verify.get("rulePK") if isinstance(verify, dict) else None
+            if after_pk != rule_pk:
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "course_id": course_id,
+                        "name": data.get("courseName"),
+                        "visibility_requested": visibility.strip().lower(),
+                        "rule_pk_before": before_pk,
+                        "rule_pk_after": after_pk,
+                        "message": "PUT did not change rulePK; visibility may not have been applied.",
+                    },
+                    indent=2,
+                )
+            return json.dumps(
+                {
+                    "status": "success",
+                    "course_id": course_id,
+                    "name": verify.get("courseName"),
+                    "visibility_before": before,
+                    "visibility": _COURSE_PRIVACY_NAMES.get(after_pk, str(after_pk)),
+                    "rule_pk": after_pk,
+                    "distance_m": verify.get("distanceMeter"),
+                    "waypoints_count": len(verify.get("coursePoints") or []),
+                    "url": f"https://connect.{garmin_client.client.domain}/modern/course/{course_id}",
+                },
+                indent=2,
+            )
+        except Exception as e:
+            return f"Error setting course privacy: {str(e)}"
 
     return app
