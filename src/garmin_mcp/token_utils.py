@@ -378,8 +378,12 @@ def describe_token_failure(token_path: str, error: BaseException) -> str:
             f"{info['token_file']} could not be loaded: {info['token_file_error']}. "
             "Run garmin-mcp-auth --force-reauth."
         )
-    if isinstance(error, GarminConnectConnectionError) and not _looks_like_rejection(detail):
-        return f"Could not reach Garmin Connect to check the tokens in {where}: {detail}"
+    # No short-circuit on a top-level GarminConnectConnectionError here:
+    # garminconnect 0.3.21 wraps a failed profile fetch in one whose top
+    # message drops the HTTP status ("Login failed: Failed to retrieve
+    # social profile: ..."), so a real 401 rejection was misreported as
+    # "could not reach". _unreachable_cause walks the cause chain and
+    # checks the innermost status, which classifies both shapes correctly.
     cause = _unreachable_cause(error)
     if cause is not None:
         cause_text = str(cause).strip()

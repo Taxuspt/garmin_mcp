@@ -500,6 +500,79 @@ class TestDescribeTokenFailure:
 
         assert "Garmin rejected them" in message
 
+    def test_401_wrapped_in_statusless_connection_error_counts_as_rejection(self, tmp_path):
+        """A 401 hidden in the cause chain is a rejection, not an outage.
+
+        garminconnect 0.3.21 wraps a failed profile fetch in a
+        GarminConnectConnectionError whose top message drops the HTTP status
+        ("Login failed: Failed to retrieve social profile: ..."), so only the
+        innermost cause still says 401. The old top-level short-circuit
+        reported this shape as "could not reach".
+        """
+        from garminconnect import GarminConnectConnectionError
+        from garmin_mcp.token_utils import describe_token_failure
+
+        store = self._good_store(tmp_path)
+
+        inner = GarminConnectConnectionError("API Error 401 - Unauthorized")
+        middle = GarminConnectConnectionError(
+            "Failed to retrieve social profile: GarminConnectConnectionError"
+        )
+        middle.__cause__ = inner
+        top = GarminConnectConnectionError(
+            "Login failed: Failed to retrieve social profile: GarminConnectConnectionError"
+        )
+        top.__cause__ = middle
+
+        message = describe_token_failure(str(store), top)
+
+        assert "Garmin rejected them" in message
+        assert "Could not reach Garmin Connect" not in message
+
+    def test_network_error_wrapped_in_connection_error_is_unreachable(self, tmp_path):
+        """A genuine outage stays an outage once the short-circuit is gone."""
+        import requests
+        from garminconnect import GarminConnectConnectionError
+        from garmin_mcp.token_utils import describe_token_failure
+
+        store = self._good_store(tmp_path)
+
+        cause = requests.exceptions.ConnectionError(
+            "Max retries exceeded with url: /userprofile-service/socialProfile "
+            "(NameResolutionError)"
+        )
+        top = GarminConnectConnectionError(
+            "Login failed: Failed to retrieve social profile: ConnectionError"
+        )
+        top.__cause__ = cause
+
+        message = describe_token_failure(str(store), top)
+
+        assert message.startswith("Could not reach Garmin Connect")
+        assert "Garmin rejected them" not in message
+
+    def test_503_wrapped_in_connection_error_is_unreachable(self, tmp_path):
+        """A 5xx hidden in the cause chain is still an outage, not a rejection."""
+        from garminconnect import GarminConnectConnectionError
+        from garmin_mcp.token_utils import describe_token_failure
+
+        store = self._good_store(tmp_path)
+
+        inner = GarminConnectConnectionError("API Error 503 - Service Unavailable")
+        middle = GarminConnectConnectionError(
+            "Failed to retrieve social profile: GarminConnectConnectionError"
+        )
+        middle.__cause__ = inner
+        top = GarminConnectConnectionError(
+            "Login failed: Failed to retrieve social profile: GarminConnectConnectionError"
+        )
+        top.__cause__ = middle
+
+        message = describe_token_failure(str(store), top)
+
+        assert message.startswith("Could not reach Garmin Connect")
+        assert "Garmin rejected them" not in message
+
     def test_rate_limited(self, tmp_path):
         from garminconnect import GarminConnectTooManyRequestsError
         from garmin_mcp.token_utils import describe_token_failure
