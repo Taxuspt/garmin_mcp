@@ -190,6 +190,7 @@ def build_run_interval_json(
     hr_max: Optional[int] = None,
     recovery_hr_min: Optional[int] = None,
     recovery_hr_max: Optional[int] = None,
+    skip_last_rest: bool = False,
 ) -> dict:
     """Build the Garmin Connect JSON for a repeat-based interval run workout.
 
@@ -206,6 +207,10 @@ def build_run_interval_json(
     A capped recovery alerts continuously for the first minute or two after
     a hard rep, because heart rate lags the effort -- usually noise rather
     than signal.
+
+    skip_last_rest sets skipLastRestStep on the repeat group, so the watch
+    drops the recovery jog after the final rep and goes straight to the next
+    step. It requires recovery_seconds > 0.
     """
     _require_minimum(1, repeats=repeats, rep_seconds=rep_seconds)
     _require_minimum(0, recovery_seconds=recovery_seconds, warmup_min=warmup_min, cooldown_min=cooldown_min)
@@ -218,6 +223,8 @@ def build_run_interval_json(
         )
         if recovery_seconds == 0:
             raise ValueError("recovery_hr_min/recovery_hr_max require recovery_seconds > 0")
+    if skip_last_rest and recovery_seconds == 0:
+        raise ValueError("skip_last_rest requires recovery_seconds > 0")
 
     rep_display = f"{rep_seconds // 60}m" if rep_seconds % 60 == 0 else f"{rep_seconds}s"
     rec_display = (
@@ -271,6 +278,21 @@ def build_run_interval_json(
         interval_description += f" / {rec_display} jog"
     interval_description += ")"
 
+    repeat_group = {
+        "type": "RepeatGroupDTO",
+        "stepType": {"stepTypeId": 6, "stepTypeKey": "repeat"},
+        "numberOfIterations": repeats,
+        "smartRepeat": False,
+        "endCondition": {
+            "conditionTypeId": 7,
+            "conditionTypeKey": "iterations",
+        },
+        "endConditionValue": float(repeats),
+        "workoutSteps": repeat_children,
+    }
+    if skip_last_rest:
+        repeat_group["skipLastRestStep"] = True
+
     return {
         "workoutName": name,
         "description": _framed_description(
@@ -281,20 +303,9 @@ def build_run_interval_json(
             {
                 "segmentOrder": 1,
                 "sportType": {"sportTypeId": 1, "sportTypeKey": "running"},
-                "workoutSteps": _framed_steps(warmup_min, [
-                    {
-                        "type": "RepeatGroupDTO",
-                        "stepType": {"stepTypeId": 6, "stepTypeKey": "repeat"},
-                        "numberOfIterations": repeats,
-                        "smartRepeat": False,
-                        "endCondition": {
-                            "conditionTypeId": 7,
-                            "conditionTypeKey": "iterations",
-                        },
-                        "endConditionValue": float(repeats),
-                        "workoutSteps": repeat_children,
-                    },
-                ], cooldown_min),
+                "workoutSteps": _framed_steps(
+                    warmup_min, [repeat_group], cooldown_min
+                ),
             }
         ],
     }
@@ -687,6 +698,7 @@ def register_tools(app):
         hr_max: Optional[int] = None,
         recovery_hr_min: Optional[int] = None,
         recovery_hr_max: Optional[int] = None,
+        skip_last_rest: bool = False,
     ) -> str:
         """Create a repeat-based interval run workout and upload it to Garmin Connect.
 
@@ -719,6 +731,8 @@ def register_tools(app):
             hr_max: Custom target HR range for the work intervals, maximum bpm (with hr_min)
             recovery_hr_min: Optional HR range for recovery jogs, minimum bpm (with recovery_hr_max)
             recovery_hr_max: Optional HR range for recovery jogs, maximum bpm (with recovery_hr_min)
+            skip_last_rest: Drop the recovery jog after the final rep and go straight to the
+                cooldown (Garmin Connect's "Skip last rest"). Requires recovery_seconds > 0.
         """
         try:
             workout_json = build_run_interval_json(
@@ -733,6 +747,7 @@ def register_tools(app):
                 hr_max=hr_max,
                 recovery_hr_min=recovery_hr_min,
                 recovery_hr_max=recovery_hr_max,
+                skip_last_rest=skip_last_rest,
             )
             result = garmin_client.upload_workout(workout_json)  # noqa: F821
 

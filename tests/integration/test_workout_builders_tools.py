@@ -547,6 +547,35 @@ async def test_create_run_interval_workout_success(app_with_builders, mock_garmi
 
 
 @pytest.mark.asyncio
+async def test_create_run_interval_workout_skip_last_rest(app_with_builders, mock_garmin_client):
+    """skip_last_rest reaches the uploaded repeat group as skipLastRestStep."""
+    mock_garmin_client.upload_workout.return_value = {
+        "workoutId": 2222222223,
+        "workoutName": "VO2 5x3min",
+    }
+
+    result = await app_with_builders.call_tool(
+        "create_run_interval_workout",
+        {
+            "name": "VO2 5x3min",
+            "repeats": 5,
+            "rep_seconds": 180,
+            "recovery_seconds": 120,
+            "warmup_min": 10,
+            "cooldown_min": 5,
+            "skip_last_rest": True,
+        },
+    )
+
+    payload = json.loads(result[0][0].text)
+    assert payload["status"] == "success"
+    uploaded_json = mock_garmin_client.upload_workout.call_args[0][0]
+    group = uploaded_json["workoutSegments"][0]["workoutSteps"][1]
+    assert group["type"] == "RepeatGroupDTO"
+    assert group["skipLastRestStep"] is True
+
+
+@pytest.mark.asyncio
 async def test_create_run_interval_workout_exception(app_with_builders, mock_garmin_client):
     """create_run_interval_workout returns an error string when the API raises an exception."""
     mock_garmin_client.upload_workout.side_effect = Exception("Upload failed")

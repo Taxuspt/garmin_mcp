@@ -255,6 +255,47 @@ def test_build_run_interval_json_zero_recovery_omits_step():
     assert "jog" not in result["description"]
 
 
+def test_build_run_interval_json_skip_last_rest_sets_flag():
+    result = build_run_interval_json(
+        name="VO2 5x3min",
+        repeats=5,
+        rep_seconds=180,
+        recovery_seconds=120,
+        warmup_min=10,
+        cooldown_min=5,
+        skip_last_rest=True,
+    )
+    _, group, _ = result["workoutSegments"][0]["workoutSteps"]
+    assert group["skipLastRestStep"] is True
+    assert group["workoutSteps"][-1]["stepType"]["stepTypeKey"] == "recovery"
+
+
+def test_build_run_interval_json_omits_skip_last_rest_by_default():
+    result = build_run_interval_json(
+        name="VO2 5x3min",
+        repeats=5,
+        rep_seconds=180,
+        recovery_seconds=120,
+        warmup_min=10,
+        cooldown_min=5,
+    )
+    _, group, _ = result["workoutSegments"][0]["workoutSteps"]
+    assert "skipLastRestStep" not in group
+
+
+def test_build_run_interval_json_skip_last_rest_requires_recovery():
+    with pytest.raises(ValueError, match="skip_last_rest requires recovery_seconds > 0"):
+        build_run_interval_json(
+            name="Strides",
+            repeats=6,
+            rep_seconds=20,
+            recovery_seconds=0,
+            warmup_min=10,
+            cooldown_min=5,
+            skip_last_rest=True,
+        )
+
+
 def test_build_run_interval_json_rejects_bad_inputs():
     common = dict(name="Bad", warmup_min=10, cooldown_min=5)
     with pytest.raises(ValueError, match="repeats"):
