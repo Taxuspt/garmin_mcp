@@ -24,6 +24,54 @@ def _num_to_str(value: float) -> str:
     return str(int(value)) if value == int(value) else str(value)
 
 
+def _has_null_micronutrient_goals(settings):
+    """True when ``settings`` lists a micronutrient whose ``goalValue`` is null."""
+    micro = settings.get("micronutrientsSettings") if isinstance(settings, dict) else None
+    items = micro.get("micronutrients") if isinstance(micro, dict) else None
+    if not isinstance(items, list):
+        return False
+    return any(isinstance(item, dict) and item.get("goalValue") is None for item in items)
+
+
+def _writable_micronutrient_settings(settings, drop_null_goals=False):
+    """Return a copy of ``settings`` that Garmin accepts on a settings PUT.
+
+    ``GET /nutrition-service/settings/{date}`` returns every micronutrient the
+    account knows about. Those the user does not track come back with no
+    ``goalValue`` (null), and Garmin then rejects that same null on write::
+
+        API Error 400 - 'updateSettings.arg3.micronutrientsSettings
+        .micronutrients[3].goalValue' must not be null (provided value: null)
+
+    So a read-modify-write of the settings fails for any account that has an
+    untracked micronutrient, whatever field the caller wanted to change.
+
+    By default the null goals are sent as ``0.0``. With ``drop_null_goals`` the
+    entries without a goal are left out instead. Entries that carry a goal are
+    never changed, and ``settings`` itself is not modified.
+    """
+    body = deepcopy(settings)
+    micro = body.get("micronutrientsSettings") if isinstance(body, dict) else None
+    items = micro.get("micronutrients") if isinstance(micro, dict) else None
+    if not isinstance(items, list):
+        return body
+    writable = []
+    for item in items:
+        if isinstance(item, dict) and item.get("goalValue") is None:
+            if drop_null_goals:
+                continue
+            item = dict(item, goalValue=0.0)
+        writable.append(item)
+    micro["micronutrients"] = writable
+    return body
+
+
+def _is_micronutrient_goal_rejection(exc):
+    """True when ``exc`` is Garmin refusing a micronutrient ``goalValue``."""
+    text = str(exc)
+    return "micronutrients" in text and "goalValue" in text
+
+
 def resolve_weight_goal_target_date(stored_target, date, target_date=None):
     """Decide which ``targetDate`` a nutrition-settings update should carry.
 
@@ -500,7 +548,22 @@ def register_tools(app):
                 macros.update({key: value for key, value in macro_overrides.items() if value is not None})
                 current["macroGoals"] = macros
             tracker.sending()
-            resp = garmin_client.client.put("connectapi", url, json=current, api=True)
+            try:
+                resp = garmin_client.client.put(
+                    "connectapi", url, json=_writable_micronutrient_settings(current), api=True
+                )
+            except Exception as exc:
+                # A 400 on the micronutrient goals means nothing was written,
+                # so it is safe to send the settings once more without the
+                # entries that have no goal.
+                if not (_has_null_micronutrient_goals(current) and _is_micronutrient_goal_rejection(exc)):
+                    raise
+                resp = garmin_client.client.put(
+                    "connectapi",
+                    url,
+                    json=_writable_micronutrient_settings(current, drop_null_goals=True),
+                    api=True,
+                )
             tracker.committed()
             result = resp
             if not result:
