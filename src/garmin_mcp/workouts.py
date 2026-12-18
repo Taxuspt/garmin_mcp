@@ -1041,6 +1041,8 @@ def register_tools(app):
         - stepOrder is one depth-first counter over the whole workout: a repeat
           group takes the next number and its nested steps continue from there
           (group 2, children 3 and 4, cooldown 5). Do not restart at 1 inside a group.
+        - Set "skipLastRestStep": true on a RepeatGroupDTO to drop the rest after its
+          final repetition (Garmin Connect's "Skip last rest" option).
 
         IMPORTANT: Heart rate targets come in two forms:
         - Named zone (e.g. Zone 2): set targetType to "heart.rate.zone" and use "zoneNumber" (1-5).
@@ -1190,6 +1192,8 @@ def register_tools(app):
         - stepOrder is one depth-first counter over the whole workout: a repeat
           group takes the next number and its nested steps continue from there
           (group 2, children 3 and 4, cooldown 5). Do not restart at 1 inside a group.
+        - Set "skipLastRestStep": true on a RepeatGroupDTO to drop the rest after its
+          final repetition (Garmin Connect's "Skip last rest" option).
 
         IMPORTANT: For named heart rate zone targets, use "zoneNumber" (1-5), NOT targetValueOne/targetValueTwo.
         For custom heart-rate ranges, use targetType {"workoutTargetTypeId": 4,
