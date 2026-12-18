@@ -23,7 +23,7 @@ def analyze_workout(workout, expected_distance_m=None):
             return None
         return value
 
-    def walk(steps, path, multiplier, orders, sport):
+    def walk(steps, path, multiplier, orders, sport, skip_last=0):
         nonlocal duration, duration_complete, distance_complete
         last = None
         for i, step in enumerate(steps):
@@ -46,34 +46,42 @@ def analyze_workout(workout, expected_distance_m=None):
                     issue("EMPTY_REPEAT", p, "Repeat needs child steps", "error")
                     duration_complete = distance_complete = False
                     continue
-                last = walk(nested, p + ".workoutSteps", multiplier * int(n), orders, sport)
+                # skipLastRestStep drops the final rest of every completed group, so
+                # that child runs once fewer per run of the group.
+                skip = multiplier if step.get("skipLastRestStep") is True else 0
+                last = walk(nested, p + ".workoutSteps", multiplier * int(n), orders, sport, skip)
                 continue
-            last = step
+            rest = block(step.get("stepType")).get("stepTypeId") == 5 or block(step.get("stepType")).get("stepTypeKey") == "rest"
+            recovery = block(step.get("stepType")).get("stepTypeId") == 4 or block(step.get("stepType")).get("stepTypeKey") == "recovery"
+            runs = multiplier
+            if skip_last and i == len(steps) - 1 and (rest or recovery):
+                runs = multiplier - skip_last
+            else:
+                last = step
             condition = block(step.get("endCondition"))
             key = condition.get("conditionTypeKey") or {1: "lap.button", 2: "time", 3: "distance"}.get(condition.get("conditionTypeId"))
-            rest = block(step.get("stepType")).get("stepTypeId") == 5 or block(step.get("stepType")).get("stepTypeKey") == "rest"
             if key in ("time", "distance"):
                 value = number(step.get("endConditionValue"), p + ".endConditionValue")
                 if value is None:
                     duration_complete = distance_complete = False
                     continue
                 if key == "time":
-                    totals["total_timed_duration_s"] += value * multiplier
-                    duration += value * multiplier
+                    totals["total_timed_duration_s"] += value * runs
+                    duration += value * runs
                     if rest:
-                        totals["total_rest_s"] += value * multiplier
+                        totals["total_rest_s"] += value * runs
                     else:
                         distance_complete = False
                 else:
-                    totals["total_distance_m"] += value * multiplier
+                    totals["total_distance_m"] += value * runs
                     a, b = step.get("targetValueOne"), step.get("targetValueTwo")
                     target = block(step.get("targetType"))
                     if target.get("workoutTargetTypeId") == 6 and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 for v in (a, b)):
-                        duration += value * multiplier / ((a + b) / 2)
+                        duration += value * runs / ((a + b) / 2)
                     else:
                         duration_complete = False
             else:
-                totals["open_ended_step_count"] += multiplier
+                totals["open_ended_step_count"] += runs
                 duration_complete = False
                 if not rest:
                     distance_complete = False
