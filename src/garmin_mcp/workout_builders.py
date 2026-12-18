@@ -319,6 +319,7 @@ def build_walk_run_json(
     warmup_min: int,
     cooldown_min: int,
     hr_zone: str = "Z3",
+    skip_last_rest: bool = False,
 ) -> dict:
     """Build the Garmin Connect JSON for a walk/run interval workout.
 
@@ -332,10 +333,43 @@ def build_walk_run_json(
     step orders. The
     group also carries the explicit repeat stepType and iterations
     endCondition, as build_run_interval_json does.
+
+    skip_last_rest sets skipLastRestStep on the repeat group, so the watch
+    drops the walk after the final run and goes straight to the next step.
     """
     _require_minimum(1, run_seconds=run_seconds, walk_seconds=walk_seconds, repeats=repeats)
     _require_minimum(0, warmup_min=warmup_min, cooldown_min=cooldown_min)
     zone = _zone_number(hr_zone)
+    repeat_group = {
+        "type": "RepeatGroupDTO",
+        "stepType": {"stepTypeId": 6, "stepTypeKey": "repeat"},
+        "numberOfIterations": repeats,
+        "smartRepeat": False,
+        "endCondition": {"conditionTypeId": 7, "conditionTypeKey": "iterations"},
+        "endConditionValue": float(repeats),
+        "workoutSteps": [
+            {
+                "type": "ExecutableStepDTO",
+                "stepType": {"stepTypeId": 3, "stepTypeKey": "interval"},
+                "description": f"Run {run_seconds}s Z{zone}",
+                "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
+                "endConditionValue": float(run_seconds),
+                "targetType": {"workoutTargetTypeId": 4, "workoutTargetTypeKey": "heart.rate.zone"},
+                "zoneNumber": zone,
+            },
+            {
+                "type": "ExecutableStepDTO",
+                "stepType": {"stepTypeId": 4, "stepTypeKey": "recovery"},
+                "description": f"Walk {walk_seconds}s Z{zone}",
+                "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
+                "endConditionValue": float(walk_seconds),
+                "targetType": {"workoutTargetTypeId": 4, "workoutTargetTypeKey": "heart.rate.zone"},
+                "zoneNumber": zone,
+            },
+        ],
+    }
+    if skip_last_rest:
+        repeat_group["skipLastRestStep"] = True
     return {
         "workoutName": name,
         "description": _framed_description(
@@ -347,36 +381,7 @@ def build_walk_run_json(
         "workoutSegments": [{
             "segmentOrder": 1,
             "sportType": {"sportTypeId": 1, "sportTypeKey": "running"},
-            "workoutSteps": _framed_steps(warmup_min, [
-                {
-                    "type": "RepeatGroupDTO",
-                    "stepType": {"stepTypeId": 6, "stepTypeKey": "repeat"},
-                    "numberOfIterations": repeats,
-                    "smartRepeat": False,
-                    "endCondition": {"conditionTypeId": 7, "conditionTypeKey": "iterations"},
-                    "endConditionValue": float(repeats),
-                    "workoutSteps": [
-                        {
-                            "type": "ExecutableStepDTO",
-                            "stepType": {"stepTypeId": 3, "stepTypeKey": "interval"},
-                            "description": f"Run {run_seconds}s Z{zone}",
-                            "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
-                            "endConditionValue": float(run_seconds),
-                            "targetType": {"workoutTargetTypeId": 4, "workoutTargetTypeKey": "heart.rate.zone"},
-                            "zoneNumber": zone,
-                        },
-                        {
-                            "type": "ExecutableStepDTO",
-                            "stepType": {"stepTypeId": 4, "stepTypeKey": "recovery"},
-                            "description": f"Walk {walk_seconds}s Z{zone}",
-                            "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
-                            "endConditionValue": float(walk_seconds),
-                            "targetType": {"workoutTargetTypeId": 4, "workoutTargetTypeKey": "heart.rate.zone"},
-                            "zoneNumber": zone,
-                        },
-                    ],
-                },
-            ], cooldown_min),
+            "workoutSteps": _framed_steps(warmup_min, [repeat_group], cooldown_min),
         }],
     }
 
@@ -589,6 +594,7 @@ def register_tools(app):
         warmup_min: int,
         cooldown_min: int,
         hr_zone: str = "Z3",
+        skip_last_rest: bool = False,
     ) -> str:
         """Create a walk/run interval workout and upload it to Garmin Connect.
 
@@ -603,6 +609,8 @@ def register_tools(app):
             warmup_min: Warmup duration in minutes
             cooldown_min: Cooldown duration in minutes
             hr_zone: Target heart-rate zone (Z1-Z5, default Z3)
+            skip_last_rest: Drop the walk after the final run and go straight to the
+                cooldown (Garmin Connect's "Skip last rest").
         """
         try:
             workout_json = build_walk_run_json(
@@ -613,6 +621,7 @@ def register_tools(app):
                 warmup_min=warmup_min,
                 cooldown_min=cooldown_min,
                 hr_zone=hr_zone,
+                skip_last_rest=skip_last_rest,
             )
             result = garmin_client.upload_workout(workout_json)
 

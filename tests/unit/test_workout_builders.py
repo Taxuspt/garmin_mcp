@@ -522,6 +522,19 @@ def test_build_walk_run_json_repeat_group_shape():
     _assert_depth_first_numbering(result)
 
 
+def test_build_walk_run_json_skip_last_rest_sets_flag():
+    result = build_walk_run_json("2:2 x5", 120, 120, 5, 10, 8, skip_last_rest=True)
+    _, group, _ = result["workoutSegments"][0]["workoutSteps"]
+    assert group["skipLastRestStep"] is True
+    assert group["workoutSteps"][-1]["stepType"]["stepTypeKey"] == "recovery"
+
+
+def test_build_walk_run_json_omits_skip_last_rest_by_default():
+    result = build_walk_run_json("2:2 x5", 120, 120, 5, 10, 8)
+    _, group, _ = result["workoutSegments"][0]["workoutSteps"]
+    assert "skipLastRestStep" not in group
+
+
 def test_build_strength_json_numbers_steps_depth_first():
     result = build_strength_json(
         name="Mixed",
