@@ -22,6 +22,7 @@ from garmin_mcp import (
     courses,
     data_management,
     devices,
+    dogs,
     gear_management,
     health_wellness,
     nutrition,
@@ -52,6 +53,7 @@ MODULES = [
     courses,
     activity_analysis,
     calendar_events,
+    dogs,
 ]
 
 MANIFEST_PATH = Path(__file__).resolve().parent.parent / "dxt" / "manifest.json"

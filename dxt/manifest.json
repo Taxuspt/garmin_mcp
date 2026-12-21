@@ -316,6 +316,18 @@
       "description": "Get all Garmin devices associated with the user account"
     },
     {
+      "name": "get_dog_activities",
+      "description": "List activities recorded with a dog, newest first."
+    },
+    {
+      "name": "get_dog_stats",
+      "description": "Get statistics of activities done with dogs."
+    },
+    {
+      "name": "get_dogs",
+      "description": "List the dog profiles on the account."
+    },
+    {
       "name": "get_earned_badges",
       "description": "Get earned badges for user"
     },
@@ -630,6 +642,10 @@
     {
       "name": "set_activity_description",
       "description": "Set or update the free-text description (notes) of an activity."
+    },
+    {
+      "name": "set_activity_dogs",
+      "description": "Set which dogs joined an activity."
     },
     {
       "name": "set_activity_event_type",
