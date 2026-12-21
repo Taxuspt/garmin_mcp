@@ -25,7 +25,7 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server implements **110+ tools** covering ~90% of the [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) library (v0.3.2):
+This MCP server implements **110+ tools** covering ~90% of the [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) library (v0.3.22):
 
 - ✅ Activity Management (21 tools) - includes write tools for type, description, event type, perceived effort, feel, and exercise sets
 - ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools
@@ -50,6 +50,16 @@ This MCP server implements **110+ tools** covering ~90% of the [python-garmincon
 Each item in the `gear` array returned by `get_gear` includes a `notes` field
 containing the free-text Notes value shown in Garmin Connect. Gear without a
 Notes value returns `null`; all existing gear fields remain unchanged.
+
+### Dogs
+
+Garmin Connect can keep dog profiles (Settings → Dogs) and record which dogs
+joined an activity. `get_dogs` lists the profiles (name, breed, gender,
+birthdate, weight in grams plus `weight_kg`), `get_dog_stats` returns lifetime
+totals or per-day stats for a date range, `get_dog_activities` lists activities
+recorded with a dog, and `set_activity_dogs` replaces an activity's dog list
+(`[]` removes all dogs; only the dog fields are sent). Creating, editing or
+deleting dog profiles is left to the Garmin Connect app.
 
 ### Activity File Downloads
 

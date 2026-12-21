@@ -10,7 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from unittest.mock import Mock
 
 from garmin_mcp import data_management, devices
-from garmin_mcp.local_time import format_epoch_ms, resolve_local_time, to_host_naive
+from garmin_mcp.local_time import format_epoch_ms, resolve_local_time
 
 
 @pytest.fixture
@@ -39,9 +39,16 @@ async def _call(module, tool, args):
     return result[0][0].text
 
 
-def _fit_instant(naive_iso):
-    """The UTC instant garminconnect's FIT encoder writes for a timestamp."""
-    seconds = FitEncoder.timestamp(None, datetime.datetime.fromisoformat(naive_iso))
+def _fit_instant(iso):
+    """The UTC instant garminconnect writes for a timestamp string.
+
+    garminconnect parses it with fromisoformat, attaches the Garmin profile's
+    zone only when it is naive, and encodes datetime.timestamp(). The tools
+    must always send an offset, so a naive string here is a bug.
+    """
+    dt = datetime.datetime.fromisoformat(iso)
+    assert dt.tzinfo is not None, f"timestamp sent without a UTC offset: {iso}"
+    seconds = FitEncoder.timestamp(None, dt)
     return datetime.datetime.fromtimestamp(seconds + 631065600, datetime.timezone.utc)
 
 
@@ -142,7 +149,9 @@ def test_offset_in_input_is_kept(utc_host, monkeypatch):
     monkeypatch.setenv("GARMIN_TZ", "America/Los_Angeles")
     dt = resolve_local_time("2026-10-12T07:00:00+02:00")
     assert dt.utcoffset() == datetime.timedelta(hours=2)
-    assert to_host_naive(dt) == datetime.datetime(2026, 10, 12, 5, 0)
+    assert _fit_instant(dt.isoformat()) == datetime.datetime(
+        2026, 10, 12, 5, 0, tzinfo=datetime.timezone.utc
+    )
 
 
 @pytest.mark.parametrize("host_zone", ["UTC", "America/Los_Angeles", "Asia/Tokyo"])
@@ -155,7 +164,7 @@ def test_unzoned_input_and_fit_encoding_do_not_depend_on_host(host_zone, monkeyp
             expected = datetime.datetime(2026, 11, 2, 18, 36, tzinfo=datetime.timezone.utc)
             dt = resolve_local_time("2026-11-02T18:36:00")
             assert dt == expected
-            assert _fit_instant(to_host_naive(dt).isoformat()) == expected
+            assert _fit_instant(dt.isoformat()) == expected
             assert resolve_local_time("2026-11-02") == datetime.datetime(
                 2026, 11, 2, 12, tzinfo=datetime.timezone.utc
             )
@@ -172,22 +181,13 @@ def test_zone_offsets_follow_seasons_and_explicit_offsets_override(monkeypatch):
     assert resolve_local_time("2026-11-02T18:36:00+02:00").utcoffset() == datetime.timedelta(hours=2)
 
 
-def test_host_dst_rollback_never_silently_encodes_wrong_instant(monkeypatch):
-    with monkeypatch.context() as host:
-        host.setenv("TZ", "America/Los_Angeles")
-        time.tzset()
-        try:
-            for hour in (8, 9):
-                instant = datetime.datetime(2026, 11, 1, hour, 30, tzinfo=datetime.timezone.utc)
-                try:
-                    encoded = to_host_naive(instant)
-                except ValueError as exc:
-                    assert "TZ=UTC" in str(exc)
-                else:
-                    assert _fit_instant(encoded.isoformat()) == instant
-        finally:
-            host.undo()
-            time.tzset()
+def test_dst_rollback_instants_stay_distinct(monkeypatch):
+    """Both occurrences of a repeated wall time encode their own instant."""
+    monkeypatch.setenv("GARMIN_TZ", "America/Los_Angeles")
+    for hour in (8, 9):
+        instant = datetime.datetime(2026, 11, 1, hour, 30, tzinfo=datetime.timezone.utc)
+        dt = resolve_local_time(instant.isoformat())
+        assert _fit_instant(dt.isoformat(timespec="seconds")) == instant
 
 
 @pytest.mark.asyncio
@@ -202,13 +202,10 @@ async def test_body_composition_never_writes_wrong_dst_occurrence(client, monkey
                 text = await _call(data_management, "add_body_composition", {
                     "date": f"2026-11-01T{hour:02d}:30:00Z", "weight": 70.0,
                 })
-                if client.add_body_composition.called:
-                    sent = client.add_body_composition.call_args.args[0]
-                    assert _fit_instant(sent) == datetime.datetime(
-                        2026, 11, 1, hour, 30, tzinfo=datetime.timezone.utc
-                    )
-                else:
-                    assert "TZ=UTC" in text
+                sent = client.add_body_composition.call_args.args[0]
+                assert _fit_instant(sent) == datetime.datetime(
+                    2026, 11, 1, hour, 30, tzinfo=datetime.timezone.utc
+                ), text
         finally:
             host.undo()
             time.tzset()
