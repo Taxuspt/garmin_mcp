@@ -13,6 +13,8 @@ from garminconnect import (
     GarminConnectTooManyRequestsError,
 )
 
+from garmin_mcp.ids import validate_date
+
 # The garmin_client will be set by the main file
 garmin_client = None
 
@@ -1231,6 +1233,7 @@ def register_tools(app):
             date: Date in YYYY-MM-DD format
         """
         try:
+            validate_date(date, "date")
             result = garmin_client.request_reload(date)
             return json.dumps(result, indent=2)
         except Exception as e:

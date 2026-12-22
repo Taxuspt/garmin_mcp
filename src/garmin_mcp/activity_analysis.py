@@ -20,6 +20,7 @@ import zipfile
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from garmin_mcp.activity_management import sanitize_lap_distance
+from garmin_mcp.ids import numeric_id
 
 try:
     import fitparse
@@ -3216,7 +3217,7 @@ def register_tools(app):
                     ),
                 }, indent=2)
 
-            activity_id = int(activity_id)
+            activity_id = numeric_id(activity_id, "activity_id")
             os.makedirs(download_dir, exist_ok=True)
 
             data = garmin_client.download_activity(
