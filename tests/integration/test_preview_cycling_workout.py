@@ -7,6 +7,7 @@ import pytest
 from mcp.server.fastmcp import FastMCP
 
 from garmin_mcp import workout_builders, workouts
+from garmin_mcp.workout_analysis import analyze_workout
 
 
 @pytest.fixture
@@ -52,7 +53,7 @@ async def test_preview_builds_correct_sport_targets_and_repeat_summary(
     payload = result["workout_data"]
     assert payload["sportType"] == {"sportTypeId": 2, "sportTypeKey": "cycling"}
     steps = payload["workoutSegments"][0]["workoutSteps"]
-    assert [step["stepOrder"] for step in steps] == [1, 2, 3]
+    assert [step["stepOrder"] for step in steps] == [1, 2, 5]
     assert steps[0]["zoneNumber"] == 2
     assert steps[0]["targetType"]["workoutTargetTypeId"] == 4
     repeat = steps[1]
@@ -76,6 +77,51 @@ async def test_preview_builds_correct_sport_targets_and_repeat_summary(
         "distance_m": 1000,
     }
     assert mock_garmin_client.mock_calls == []
+
+
+def preorder(steps):
+    for step in steps:
+        yield step
+        yield from preorder(step.get("workoutSteps", []))
+
+
+NESTED = [
+    {"type": "warmup", "duration_seconds": 300},
+    {
+        "type": "repeat",
+        "repeats": 2,
+        "steps": [
+            {"duration_seconds": 60, "power_zone": 4},
+            {
+                "type": "repeat",
+                "repeats": 4,
+                "steps": [
+                    {"duration_seconds": 15, "power_zone": 6},
+                    {"type": "recovery", "duration_seconds": 15},
+                ],
+            },
+            {"type": "recovery", "duration_seconds": 120},
+        ],
+    },
+    {"type": "cooldown", "duration_seconds": 300},
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "steps,iterations", [(intervals(), [3]), (NESTED, [2, 4])], ids=["flat", "nested"]
+)
+async def test_preview_passes_structure_validation(preview_app, steps, iterations):
+    """stepOrder is one depth-first counter over the whole workout."""
+    payload = (await preview(preview_app, steps))["workout_data"]
+    built = list(preorder(payload["workoutSegments"][0]["workoutSteps"]))
+    assert [step["stepOrder"] for step in built] == list(range(1, len(built) + 1))
+    repeats = [step for step in built if step["type"] == "RepeatGroupDTO"]
+    assert [step["numberOfIterations"] for step in repeats] == iterations
+    assert [step["endConditionValue"] for step in repeats] == iterations
+    analysis = analyze_workout(payload)
+    assert analysis["valid"] is True
+    assert [i for i in analysis["issues"] if i["severity"] == "error"] == []
 
 
 @pytest.mark.asyncio

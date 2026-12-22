@@ -6,7 +6,7 @@ The returned payload can be explicitly passed to the existing upload_workout.
 
 import math
 
-from garmin_mcp.workout_builders import _zone_number
+from garmin_mcp.workout_builders import _number_steps, _zone_number
 
 _STEP_TYPES = {
     "warmup": (1, "warmup"),
@@ -115,7 +115,7 @@ def build_cycling_preview(
         if len(items) > MAX_DEFINITIONS:
             raise ValueError("Workout step definition count exceeds preview limit")
         result, expanded, seconds, meters = [], 0, 0.0, 0.0
-        for order, source in enumerate(items, 1):
+        for source in items:
             definitions += 1
             if definitions > MAX_DEFINITIONS:
                 raise ValueError("Workout step definition count exceeds preview limit")
@@ -144,7 +144,6 @@ def build_cycling_preview(
                 result.append(
                     {
                         "type": "RepeatGroupDTO",
-                        "stepOrder": order,
                         "stepType": {"stepTypeId": 6, "stepTypeKey": "repeat"},
                         "numberOfIterations": repeats,
                         "smartRepeat": False,
@@ -152,6 +151,7 @@ def build_cycling_preview(
                             "conditionTypeId": 7,
                             "conditionTypeKey": "iterations",
                         },
+                        "endConditionValue": float(repeats),
                         "workoutSteps": children,
                     }
                 )
@@ -185,7 +185,6 @@ def build_cycling_preview(
                 result.append(
                     {
                         "type": "ExecutableStepDTO",
-                        "stepOrder": order,
                         "stepType": {"stepTypeId": type_id, "stepTypeKey": type_key},
                         "description": label,
                         "endCondition": {
@@ -210,6 +209,7 @@ def build_cycling_preview(
         return result, expanded, seconds, meters
 
     built, expanded, seconds, meters = build(steps)
+    _number_steps(built)
     sport = {"sportTypeId": 2, "sportTypeKey": "cycling"}
     return {
         "status": "success",
