@@ -5,6 +5,7 @@ import json
 import re
 import sys
 import datetime
+from garmin_mcp.workout_analysis import analyze_workout
 from typing import Any, Dict, List, Optional, Union
 
 _DATE_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
@@ -24,6 +25,47 @@ def _validate_date(value: str, field: str = "date") -> str:
 
 # The garmin_client will be set by the main file
 garmin_client = None
+
+
+def _schedule_response_id(response: Any) -> Optional[str]:
+    """Preserve a calendar-entry ID when Garmin returns one, never a template ID.
+
+    Adapted from PR #295. Parsing is optional: a successful POST with no JSON
+    body remains successful. Only known response envelopes are traversed, not
+    arbitrary nested workout objects whose ``id`` could name a template.
+    """
+    try:
+        payload = response.json()
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+    def find(value, depth=0):
+        if depth > 8:
+            return None
+        if isinstance(value, list):
+            for item in value:
+                found = find(item, depth + 1)
+                if found is not None:
+                    return found
+            return None
+        if not isinstance(value, dict):
+            return None
+        keys = ["workoutScheduleId", "scheduledWorkoutId", "scheduled_workout_id", "scheduleId"]
+        if not any(key in value for key in ("workoutId", "workout_id")):
+            keys.append("id")
+        for key in keys:
+            candidate = value.get(key)
+            if isinstance(candidate, bool):
+                continue
+            if isinstance(candidate, int) or (isinstance(candidate, str) and candidate.strip()):
+                return str(candidate)
+        for key in ("data", "result"):
+            found = find(value.get(key), depth + 1)
+            if found is not None:
+                return found
+        return None
+
+    return find(payload)
 
 END_CONDITION_TYPE_IDS = {
     "lap.button": 1,
@@ -219,9 +261,12 @@ def _fix_repeat_group_step(step: dict) -> None:
     (observed: "heart.rate") and drops numberOfIterations entirely.
 
     This function:
+    - Adds the "iterations" endCondition (conditionTypeId 7) when the group has
+      no endCondition, or one with neither conditionTypeKey nor conditionTypeId.
     - Adds conditionTypeId: 7 ("iterations") when conditionTypeKey is "iterations"
       but conditionTypeId is absent.
-    - Backfills numberOfIterations from endConditionValue when the former is missing.
+    - Backfills numberOfIterations from endConditionValue when the former is missing,
+      and endConditionValue from numberOfIterations for an iterations group.
     - Recurses into nested workoutSteps so nested repeat groups are also fixed.
     """
     if step.get('type') != 'RepeatGroupDTO':
@@ -230,7 +275,14 @@ def _fix_repeat_group_step(step: dict) -> None:
         return
 
     end_condition = step.get('endCondition')
-    if isinstance(end_condition, dict):
+    if end_condition is None or (
+        isinstance(end_condition, dict)
+        and end_condition.get('conditionTypeKey') is None
+        and end_condition.get('conditionTypeId') is None
+    ):
+        end_condition = {'conditionTypeId': 7, 'conditionTypeKey': 'iterations'}
+        step['endCondition'] = end_condition
+    elif isinstance(end_condition, dict):
         if (
             end_condition.get('conditionTypeKey') == 'iterations'
             and 'conditionTypeId' not in end_condition
@@ -241,6 +293,14 @@ def _fix_repeat_group_step(step: dict) -> None:
         value = step.get('endConditionValue')
         if value is not None:
             step['numberOfIterations'] = int(value)
+
+    if (
+        step.get('endConditionValue') is None
+        and step.get('numberOfIterations') is not None
+        and isinstance(end_condition, dict)
+        and end_condition.get('conditionTypeKey') == 'iterations'
+    ):
+        step['endConditionValue'] = step['numberOfIterations']
 
     for nested in step.get('workoutSteps', []):
         _fix_repeat_group_step(nested)
@@ -674,7 +734,8 @@ def _curate_workout_details(workout: dict) -> dict:
         details['segments'] = [_curate_workout_segment(seg) for seg in segments]
         details['segment_count'] = len(segments)
 
-    # Remove None values
+    details.update(analyze_workout(workout)["totals"])
+    # Garmin estimated_distance_meters is independent of step distance totals.
     return {k: v for k, v in details.items() if v is not None}
 
 
@@ -920,6 +981,22 @@ def register_tools(app):
             return json.dumps(curated, indent=2)
         except Exception as e:
             return f"Error retrieving workout: {str(e)}"
+
+    @app.tool()
+    async def validate_workout_structure(workout_id: int, expected_distance_m: Optional[float] = None) -> str:
+        """Lint a stored workout without modifying it. Returns JSON issues and step totals.
+
+        expected_distance_m optionally checks the intended distance. Duration is
+        unknown for open steps or distance steps without a pace target. Garmin's
+        estimated_distance_meters is an independent estimate, not a step sum.
+        """
+        try:
+            workout = garmin_client.get_workout_by_id(workout_id)
+            if not workout:
+                return json.dumps({"valid": False, "error": "Workout not found"})
+            return json.dumps(analyze_workout(workout, expected_distance_m), indent=2)
+        except Exception as e:
+            return json.dumps({"valid": False, "error": str(e)})
 
     @app.tool()
     async def download_workout(workout_id: int) -> str:
@@ -1379,6 +1456,8 @@ def register_tools(app):
 
         This adds an existing workout from your Garmin workout library
         to your Garmin Connect calendar on the specified date.
+        When Garmin includes a calendar-entry ID in the POST response,
+        it is returned as scheduled_workout_id (distinct from workout_id).
 
         Idempotent: if the workout is already scheduled for that date, this
         is a no-op that reports success without creating a duplicate entry.
@@ -1414,12 +1493,16 @@ def register_tools(app):
             response = garmin_client.client.post("connectapi", url, json={"date": calendar_date})
 
             if 200 <= response.status_code < 300:
-                return json.dumps({
+                entry = {
                     "status": "success",
                     "workout_id": workout_id,
                     "scheduled_date": calendar_date,
                     "message": f"Successfully scheduled workout {workout_id} for {calendar_date}"
-                }, indent=2)
+                }
+                scheduled_id = _schedule_response_id(response)
+                if scheduled_id is not None:
+                    entry["scheduled_workout_id"] = scheduled_id
+                return json.dumps(entry, indent=2)
             else:
                 return json.dumps({
                     "status": "failed",
@@ -1438,6 +1521,8 @@ def register_tools(app):
         This adds workouts to your Garmin Connect calendar in a single call.
         Each item can either reference an existing workout by ID, or provide
         inline workout_data to upload-and-schedule in one step.
+        Successful POST results include scheduled_workout_id when Garmin's
+        response supplies a calendar-entry ID; no extra request is made.
 
         Args:
             schedules: List of workout schedules, each with:
@@ -1541,6 +1626,9 @@ def register_tools(app):
                         "scheduled_date": calendar_date,
                         "message": f"Successfully scheduled workout {workout_id} for {calendar_date}"
                     }
+                    scheduled_id = _schedule_response_id(response)
+                    if scheduled_id is not None:
+                        entry["scheduled_workout_id"] = scheduled_id
                     if workout_name:
                         entry["workout_name"] = workout_name
                     results.append(entry)
