@@ -25,12 +25,12 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server registers **157 tools** across 16 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.2):
+This MCP server registers **159 tools** across 16 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.2):
 
 - ✅ Activity Management (23 tools) - includes write tools for type, description, event type, perceived effort, feel, and exercise sets
 - ✅ Health & Wellness (33 tools) - includes custom lightweight summary tools
 - ✅ Training & Performance (18 tools) - includes CTL/ATL/TSB, HRV, VO2 max, and respiration trends
-- ✅ Workouts (15 tools) - includes rescheduling workouts
+- ✅ Workouts (16 tools) - includes rescheduling workouts and validating workout structure
 - ✅ Devices (7 tools) - includes sending a workout to a device
 - ✅ Gear Management (3 tools)
 - ✅ Weight Tracking (5 tools)
@@ -38,7 +38,7 @@ This MCP server registers **157 tools** across 16 functional modules using [pyth
 - ✅ Nutrition (15 tools) - food logs, meals, custom foods, food logging, and multi-day intake summaries
 - ✅ Women's Health (3 tools)
 - ✅ User Profile (6 tools)
-- ✅ High-Level Workout Builders (6 tools) - create and schedule workouts without writing JSON
+- ✅ High-Level Workout Builders (7 tools) - create and schedule workouts without writing JSON
 - ✅ Courses (5 tools) - list / get details / upload GPX as course / download GPX / delete course
 - ✅ Activity Analysis (3 tools) - FIT file parsing, Power Duration Curve; requires power meter and/or Di2
 - ✅ Activity File Downloads (2 tools) - download activity files in FIT, GPX, TCX, or CSV format
@@ -119,7 +119,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 157 tools by default, which is a lot of context for an
+This server registers 159 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -141,7 +141,7 @@ stops the server at startup with the list of known profiles.
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 53 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends |
 | `activities` | 41 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
-| `workouts` | 26 | Workout library, upload, schedule and delete; the high-level builders; the calendar |
+| `workouts` | 28 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
 | `training` | 38 | Training status, load, effect, VO2max, FTP, lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |
 
@@ -591,9 +591,12 @@ Your Garmin Connect credentials are read from environment variables:
 - `GARMIN_PASSWORD_FILE`: Path to a file containing your Garmin Connect password
 - `GARMIN_IS_CN`: Set to `true` to use Garmin Connect China (garmin.cn) instead of the international version (default: `false`)
 - `GARMIN_FIT_DOWNLOAD_DIR`: Default directory for downloaded activity files. When set, skips the first-run setup prompt in `download_activity_file`.
+- `GARMIN_TZ`: Your IANA time zone (e.g. `America/Los_Angeles`). `add_body_composition` and `set_blood_pressure` interpret timestamps without an offset in this zone; otherwise they use UTC, independent of the server's zone. A date-only body composition entry uses noon in this zone or UTC. An explicit offset (e.g. `2026-11-02T18:36:00-05:00`) takes precedence. Set `GARMIN_TZ` or provide an offset to preserve your local wall time and calendar day; noon UTC can be a different day in some time zones. With no timestamp, blood pressure uses the current time in `GARMIN_TZ` or UTC. `get_device_last_used` reports an offset and uses this zone if set, otherwise the server's zone.
 - `GARMIN_FIT_CONFIG`: Path to the persisted download-directory config file (default: `~/.garminconnect_fit_config.json`).
 
 File-based secrets are useful in certain environments, such as inside a Docker container. Note that you cannot set both `GARMIN_EMAIL` and `GARMIN_EMAIL_FILE`, similarly you cannot set both `GARMIN_PASSWORD` and `GARMIN_PASSWORD_FILE`.
+
+`add_body_composition` uses the host's time zone internally for FIT encoding. During a host daylight-saving rollback, an instant can map to a repeated wall time; if the encoder would choose the wrong occurrence, the tool rejects the write. Set the server's `TZ=UTC` and retry. A local timestamp without an offset during a rollback is interpreted as the first occurrence in `GARMIN_TZ`; supply an explicit offset to select the intended occurrence.
 
 ### Transport
 
@@ -1230,3 +1233,28 @@ From the root of your local checkout or fork:
 ```bash
 uv tool install --python 3.12 --force .
 ```
+
+
+### Pool swimming workouts
+
+Read `workout://templates/swim-pool` for a 1000 m workout in a 25 m pool,
+including warmup, drill rounds, repeated main intervals, timed rests and cooldown.
+`workout://reference/structure` documents stroke/equipment IDs, distance units and
+open (`lap.button`) rests. Set `poolLength` and `poolLengthUnit` on the workout;
+Garmin discards segment-level pool length.
+
+`create_swim_workout` accepts a name, DTO steps, pool length in meters and an
+optional **absolute** `css_seconds_per_100m` pace. For example, 120 means 2:00/100 m
+and serializes as a `pace.zone` speed of 0.833333 m/s, not a device-relative CSS
+offset. The typed library model's default swim sport ID is overridden explicitly.
+
+Before scheduling, fetch the workout and call `validate_workout_structure` with
+`expected_distance_m`. Distance/rest totals expand nested repeat groups and remain
+separate from Garmin's estimated distance. Open steps and distance steps without
+pace targets prevent a complete duration estimate. Trailing rests are warnings,
+not automatic failures. The tool does not infer intended distance from the name.
+
+Pool fields were reported verified by the contributor in Garmin Connect. This
+port has mocked MCP and unit coverage; an attempted new live round-trip returned
+connector errors, so device receipt and the new wrapper's live round-trip are
+not claimed as verified.

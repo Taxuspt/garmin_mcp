@@ -2,7 +2,7 @@
 
 ## Overview
 
-This is a Model Context Protocol (MCP) server that connects to Garmin Connect and exposes fitness and health data to Claude and other MCP-compatible clients. The server provides 157 tools organized into 16 functional modules. `scripts/generate_dxt_tools.py` registers the modules with a mocked client to produce the tool list in `dxt/manifest.json`.
+This is a Model Context Protocol (MCP) server that connects to Garmin Connect and exposes fitness and health data to Claude and other MCP-compatible clients. The server provides 159 tools organized into 16 functional modules. `scripts/generate_dxt_tools.py` registers the modules with a mocked client to produce the tool list in `dxt/manifest.json`.
 
 ## Critical: Garmin API Integration
 
@@ -56,7 +56,9 @@ src/garmin_mcp/
 ├── gear_management.py          # Gear tracking
 ├── health_wellness.py          # Health metrics (steps, HR, sleep, etc.)
 ├── http_auth.py                # Bearer authentication for HTTP transports
+├── local_time.py               # Local time zone handling for timestamps
 ├── nutrition.py                # Nutrition and food logging
+├── swimming.py                 # Pool swim workout construction
 ├── tool_annotations.py         # MCP tool behavior annotations
 ├── tool_profiles.py            # Named subsets of registered tools
 ├── token_utils.py              # OAuth token management utilities
@@ -64,6 +66,7 @@ src/garmin_mcp/
 ├── user_profile.py             # User account information
 ├── weight_management.py        # Weight and body composition
 ├── womens_health.py            # Women's health tracking
+├── workout_analysis.py         # Workout structure validation and totals
 ├── workout_builders.py         # Programmatic workout creation
 ├── workout_templates.py        # Workout template helpers
 ├── workouts.py                 # Workout management
@@ -81,6 +84,8 @@ tests/
 │   ├── test_health_wellness_tools.py
 │   ├── test_nutrition_tools.py
 │   ├── test_other_modules_tools.py
+│   ├── test_schedule_response_ids.py
+│   ├── test_swim_analysis_tools.py
 │   ├── test_training_tools.py
 │   ├── test_workout_builders_tools.py
 │   └── test_workouts_tools.py

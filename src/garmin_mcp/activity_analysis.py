@@ -17,7 +17,7 @@ import io
 import json
 import os
 import zipfile
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from garmin_mcp.activity_management import sanitize_lap_distance
 
@@ -175,6 +175,316 @@ def _fit_field_definition_number(field: Any) -> Optional[int]:
     return None
 
 
+# Garmin FIT SDK profile fields that fitparse 1.2.0's bundled profile predates,
+# keyed by (message name, field definition number): (name, scale, units).
+# Checked against the garmin-fit-sdk 21.218 profile.
+_FIT_PROFILE_ADDITIONS = {
+    ("record", 108): ("enhanced_respiration_rate", 100, "Breaths/min"),
+    ("device_info", 32): ("battery_level", 1, "%"),
+    ("session", 38): ("end_position_lat", 1, "semicircles"),
+    ("session", 39): ("end_position_long", 1, "semicircles"),
+    ("session", 110): ("sport_profile_name", 1, None),
+    ("session", 168): ("training_load_peak", 65536, None),
+    ("session", 169): ("enhanced_avg_respiration_rate", 100, "Breaths/min"),
+    ("session", 170): ("enhanced_max_respiration_rate", 100, "Breaths/min"),
+    ("session", 180): ("enhanced_min_respiration_rate", 100, "Breaths/min"),
+    ("session", 192): ("workout_feel", 1, None),
+    ("session", 193): ("workout_rpe", 1, None),
+    ("session", 196): ("metabolic_calories", 1, "kcal"),
+    ("session", 211): ("avg_grade_adjusted_speed", 1000, "m/s"),
+}
+
+
+# Undocumented Garmin fields identified by comparing live activities with
+# Garmin Connect, keyed like _FIT_PROFILE_ADDITIONS. Garmin can move
+# undocumented fields between firmware versions, so each mapping records the
+# creator devices (garmin_product, firmware) it was checked on. "confirmed"
+# mappings match a Garmin Connect value; "likely" ones rest on how the field
+# behaves. Both rename the field. "candidate" mappings keep unknown_<n> and
+# are only reported as a candidate_name.
+_FENIX_8_FW_24_13 = {"garmin_product": 4536, "software_version": 24.13}
+_FENIX_8_FW_24_14 = {"garmin_product": 4536, "software_version": 24.14}  # beta
+_FENIX_8_BOTH = [_FENIX_8_FW_24_13, _FENIX_8_FW_24_14]
+
+def _details_match(
+    name: str,
+    key: str,
+    units: Optional[str],
+    activities: str,
+    scale: int = 1,
+    confirmed_on: Optional[List[dict]] = None,
+) -> dict:
+    """Spec for a record field equal to a Connect activity details series."""
+    spec = {
+        "name": name,
+        "confidence": "confirmed",
+        "evidence": (
+            f"Equals Connect activity details {key} at every timestamp on "
+            f"{activities}."
+        ),
+        "confirmed_on": confirmed_on or [_FENIX_8_FW_24_13],
+    }
+    if units is not None:
+        spec["units"] = units
+    if scale != 1:
+        spec["scale"] = scale
+    return spec
+
+
+# Activities the timestamp-aligned checks ran on (get_activity_details).
+_ALL_FOUR = "four activities (2026-10-26, 10-28, 10-30, 10-31)"
+_OUTDOOR_THREE = "three outdoor runs (2026-10-28, 10-30, 10-31)"
+_THREE_WITH_STEP_SPEED_LOSS = "three runs (2026-10-26, 10-30, 10-31)"
+_ALL_FOUR_AND_TREADMILL = (
+    _ALL_FOUR + " on fw 24.13 and a treadmill run on fw 24.14 (2026-11-01)"
+)
+_ALL_FOUR_AND_ALL_THREE = (
+    _ALL_FOUR + " on fw 24.13 and three activities on fw 24.14 (2026-11-01)"
+)
+
+
+_FIT_OBSERVED_FIELDS = {
+    ("record", 90): _details_match(
+        "performance_condition",
+        "directPerformanceCondition",
+        None,
+        _OUTDOOR_THREE,
+    ),
+    ("record", 137): _details_match(
+        "potential_stamina",
+        "directPotentialStamina",
+        "percent",
+        _ALL_FOUR_AND_TREADMILL,
+        confirmed_on=_FENIX_8_BOTH,
+    ),
+    ("record", 138): _details_match(
+        "available_stamina",
+        "directAvailableStamina",
+        "percent",
+        _ALL_FOUR_AND_TREADMILL,
+        confirmed_on=_FENIX_8_BOTH,
+    ),
+    ("record", 140): _details_match(
+        "grade_adjusted_speed",
+        "directGradeAdjustedSpeed",
+        "m/s",
+        _OUTDOOR_THREE,
+        scale=1000,
+    ),
+    ("record", 143): _details_match(
+        "body_battery",
+        "directBodyBattery",
+        "percent",
+        _ALL_FOUR_AND_ALL_THREE,
+        confirmed_on=_FENIX_8_BOTH,
+    ),
+    ("record", 146): _details_match(
+        "step_speed_loss",
+        "directStepSpeedLoss",
+        "m/s",
+        _THREE_WITH_STEP_SPEED_LOSS,
+        scale=10000,
+    ),
+    ("record", 147): _details_match(
+        "step_speed_loss_percent",
+        "directStepSpeedLossPercent",
+        "percent",
+        _THREE_WITH_STEP_SPEED_LOSS,
+        scale=100,
+    ),
+    ("record", 136): {
+        "name": "wrist_heart_rate",
+        "units": "bpm",
+        "confidence": "confirmed",
+        "evidence": (
+            "Equals heart_rate on every sample recorded without a strap "
+            "(3,121 on 2026-10-28, 597 on 10-26, 305 on an 11-01 test with "
+            "no strap nearby), is absent on an 11-01 test with wrist heart "
+            "rate turned off, and differs from strap heart_rate while both "
+            "are on."
+        ),
+        "confirmed_on": _FENIX_8_BOTH,
+    },
+    ("record", 144): {
+        "name": "strap_heart_rate",
+        "units": "bpm",
+        "confidence": "confirmed",
+        "evidence": (
+            "Equals heart_rate on every sample of an 11-01 test with wrist "
+            "heart rate turned off and an HRM 600 (fw 5.2) on, and on 99% "
+            "of samples with both on. Stops when the strap drops while "
+            "wrist_heart_rate continues (2026-10-26) and is absent without "
+            "a strap (10-28, 11-01)."
+        ),
+        "confirmed_on": _FENIX_8_BOTH,
+    },
+    # Message 140 is not in the FIT SDK; a Garmin forum post describes it as
+    # Firstbeat post-activity metrics. Matched against the Connect summary
+    # on five activities on fw 24.13 (2026-10-22 to 10-31) and three on fw
+    # 24.14 (11-01).
+    ("unknown_140", 37): {
+        "name": "training_load",
+        "scale": 65536,
+        "confidence": "confirmed",
+        "evidence": (
+            "Equals Connect activityTrainingLoad on eight activities "
+            "(2026-10-22 to 11-01, 0.13 to 220.5)."
+        ),
+        "confirmed_on": _FENIX_8_BOTH,
+    },
+    ("unknown_140", 3): {
+        "name": "aerobic_training_load",
+        "scale": 65536,
+        "confidence": "likely",
+        "evidence": (
+            "Adds with unknown_38 to training_load on eight activities; "
+            "equals it when anaerobic training effect is 0. Connect has no "
+            "per-activity split to confirm it."
+        ),
+        "confirmed_on": _FENIX_8_BOTH,
+    },
+    ("unknown_140", 38): {
+        "name": "anaerobic_training_load",
+        "scale": 65536,
+        "confidence": "likely",
+        "evidence": (
+            "Adds with unknown_3 to training_load; nonzero (32.2) only on "
+            "2026-10-28, the one run with anaerobic training effect."
+        ),
+        "confirmed_on": _FENIX_8_BOTH,
+    },
+    ("unknown_140", 4): {
+        "name": "aerobic_training_effect",
+        "scale": 10,
+        "confidence": "confirmed",
+        "evidence": "Equals Connect trainingEffect on eight activities.",
+        "confirmed_on": _FENIX_8_BOTH,
+    },
+    ("unknown_140", 17): {
+        "name": "final_performance_condition",
+        "confidence": "confirmed",
+        "evidence": (
+            "Equals the last record performance_condition on four outdoor "
+            "runs; 0 on a treadmill run without one."
+        ),
+        "confirmed_on": [_FENIX_8_FW_24_13],
+    },
+    ("unknown_140", 20): {
+        "name": "anaerobic_training_effect",
+        "scale": 10,
+        "confidence": "confirmed",
+        "evidence": (
+            "Equals Connect anaerobicTrainingEffect on eight activities, "
+            "including 2.1 on 2026-10-28."
+        ),
+        "confirmed_on": _FENIX_8_BOTH,
+    },
+    ("unknown_140", 7): {
+        "name": "vo2max",
+        "confidence": "candidate",
+        "evidence": (
+            "Raw x 3.5 / 65536 tracks Connect vo2MaxPreciseValue (40.2 to "
+            "40.8) but runs 0.25 to 0.35 low on four runs."
+        ),
+        "confirmed_on": [_FENIX_8_FW_24_13],
+    },
+    ("session", 205): {
+        "name": "begin_potential_stamina",
+        "units": "percent",
+        "confidence": "confirmed",
+        "evidence": "Equals Connect beginPotentialStamina on seven activities.",
+        "confirmed_on": _FENIX_8_BOTH,
+    },
+    ("session", 206): {
+        "name": "end_potential_stamina",
+        "units": "percent",
+        "confidence": "confirmed",
+        "evidence": "Equals Connect endPotentialStamina on seven activities.",
+        "confirmed_on": _FENIX_8_BOTH,
+    },
+    ("session", 207): {
+        "name": "min_available_stamina",
+        "units": "percent",
+        "confidence": "confirmed",
+        "evidence": (
+            "Equals Connect minAvailableStamina on seven activities, "
+            "including 2026-10-28 where it (67) differs from end potential "
+            "(77)."
+        ),
+        "confirmed_on": _FENIX_8_BOTH,
+    },
+    ("session", 215): {
+        "name": "begin_body_battery",
+        "confidence": "confirmed",
+        "evidence": (
+            "Equals the first record body_battery; end minus begin equals "
+            "Connect differenceBodyBattery on seven activities."
+        ),
+        "confirmed_on": _FENIX_8_BOTH,
+    },
+    ("session", 216): {
+        "name": "end_body_battery",
+        "confidence": "confirmed",
+        "evidence": (
+            "Equals the last record body_battery; end minus begin equals "
+            "Connect differenceBodyBattery on seven activities."
+        ),
+        "confirmed_on": _FENIX_8_BOTH,
+    },
+}
+
+
+def _fit_field_spec(field: Any, message: Any) -> Optional[Dict[str, Any]]:
+    """Return the newer-profile or observed definition of an unknown field."""
+    if message is None:
+        return None
+    name = getattr(field, "name", None)
+    if name and not str(name).startswith("unknown"):
+        return None
+    return _fit_field_spec_for_key((
+        str(getattr(message, "name", None) or "").lower(),
+        _fit_field_definition_number(field),
+    ))
+
+
+def _fit_field_spec_for_key(key: tuple) -> Optional[Dict[str, Any]]:
+    """Return the definition for a (message name, definition number) key."""
+    if key in _FIT_PROFILE_ADDITIONS:
+        name, scale, units = _FIT_PROFILE_ADDITIONS[key]
+        return {
+            "name": name,
+            "scale": scale,
+            "units": units,
+            "confidence": "fit_sdk",
+            "evidence": "Garmin FIT SDK profile.",
+        }
+    return _FIT_OBSERVED_FIELDS.get(key)
+
+
+def _fit_field_alias(field: Any, message: Any) -> Optional[Dict[str, Any]]:
+    """Return the spec of a field that is renamed rather than a candidate."""
+    spec = _fit_field_spec(field, message)
+    if spec is None or spec["confidence"] == "candidate":
+        return None
+    return spec
+
+
+def _fit_field_name(field: Any, message: Any = None) -> str:
+    """Return a field's FIT name, naming newer-profile and unknown fields."""
+    alias = _fit_field_alias(field, message)
+    if alias is not None:
+        return alias["name"]
+    name = getattr(field, "name", None)
+    if name:
+        return str(name)
+    definition_number = _fit_field_definition_number(field)
+    return (
+        f"unknown_{definition_number}"
+        if definition_number is not None
+        else "unknown"
+    )
+
+
 def _fit_profile_label(value: Any, raw_value: Any, values: Any) -> Any:
     """Resolve one FIT enum label from either decoded or raw profile values."""
     if not isinstance(values, dict):
@@ -312,20 +622,33 @@ def _contextual_fit_value_names(field: Any, message: Any) -> tuple[bool, Any]:
 def _serialize_fit_field(field: Any, message: Any = None) -> Dict[str, Any]:
     """Serialize one fitparse FieldData without curating fields by sport."""
     definition_number = _fit_field_definition_number(field)
-    name = getattr(field, "name", None)
-    if not name:
-        name = (
-            f"unknown_{definition_number}"
-            if definition_number is not None
-            else "unknown"
-        )
+    value = getattr(field, "value", None)
+    units = getattr(field, "units", None)
+    spec = _fit_field_spec(field, message)
+    alias = _fit_field_alias(field, message)
+    if alias is not None:
+        units = alias.get("units", units)
+        scale = alias.get("scale", 1)
+        # fitparse leaves unknown fields unscaled.
+        if (
+            scale != 1
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+        ):
+            value = value / scale
 
     serialized: Dict[str, Any] = {
-        "name": str(name),
-        "value": _json_safe_fit_value(getattr(field, "value", None)),
+        "name": _fit_field_name(field, message),
+        "value": _json_safe_fit_value(value),
     }
+    if spec is not None and definition_number is not None:
+        raw_name = f"unknown_{definition_number}"
+        if alias is not None:
+            serialized["raw_name"] = raw_name
+            serialized["alias_confidence"] = alias["confidence"]
+        else:
+            serialized["candidate_name"] = spec["name"]
 
-    units = getattr(field, "units", None)
     if units is not None:
         serialized["units"] = str(units)
     if definition_number is not None:
@@ -384,6 +707,400 @@ def _fit_global_message_number(message: Any) -> Optional[int]:
     return None
 
 
+# Every get_activity_fit_messages response stays under this many characters so
+# a large page cannot exceed what MCP clients accept in one tool result.
+FIT_MESSAGES_MAX_RESPONSE_CHARS = 1_000_000
+
+FitMessagesFormat = Literal["verbose", "compact", "columnar", "device_summary"]
+
+
+def _dump_fit_messages_result(
+    result: Dict[str, Any], output_format: str
+) -> str:
+    """Serialize a FIT messages result; only verbose output is indented."""
+    if output_format == "verbose":
+        return json.dumps(result, indent=2, ensure_ascii=False)
+    return json.dumps(result, separators=(",", ":"), ensure_ascii=False)
+
+
+def _compact_fit_fields(fields: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Map serialized fields to {name: value}, dropping null values.
+
+    A repeated name keeps its first value; later ones are keyed
+    name@definition_number so no decoded value is lost.
+    """
+    compact: Dict[str, Any] = {}
+    for field in fields:
+        if field["value"] is None:
+            continue
+        key = field["name"]
+        if key in compact:
+            key = f"{key}@{field.get('definition_number')}"
+        compact[key] = field["value"]
+    return compact
+
+
+def _estimated_message_chars(message: Dict[str, Any], output_format: str) -> int:
+    """Estimate one message's contribution to the dumped response."""
+    if output_format == "verbose":
+        text = json.dumps(message, indent=2, ensure_ascii=False)
+        # Messages sit two levels deep in the indented response.
+        return len(text) + 4 * (text.count("\n") + 1) + 2
+    if output_format == "columnar":
+        # Each value appears once in its column; keys appear once per page.
+        return sum(
+            len(json.dumps(value, ensure_ascii=False)) + 1
+            for value in message["fields"].values()
+        ) + len(str(message["message_index"])) + 1
+    return len(
+        json.dumps(message, separators=(",", ":"), ensure_ascii=False)
+    ) + 1
+
+
+def _columnar_fit_messages(messages: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Pivot compact messages into per-type column arrays.
+
+    The message_index column is the message's position in the file; a FIT
+    message_index field (definition 254, e.g. on laps) is keyed
+    message_index@254 so the two cannot share a column.
+    """
+    columns: Dict[str, Dict[str, List[Any]]] = {}
+    for message in messages:
+        table = columns.setdefault(message["type"], {"message_index": []})
+        row_count = len(table["message_index"])
+        table["message_index"].append(message["message_index"])
+        for name, value in message["fields"].items():
+            if name == "message_index":
+                name = "message_index@254"
+            column = table.setdefault(name, [None] * row_count)
+            column.append(value)
+        for column in table.values():
+            if len(column) == row_count:
+                column.append(None)
+    return columns
+
+
+def _fit_creator_device(fit_messages: List[Any]) -> Optional[Dict[str, Any]]:
+    """Return the recording device's product and firmware from device_info."""
+    for message in fit_messages:
+        if str(getattr(message, "name", None) or "") != "device_info":
+            continue
+        values = {
+            getattr(field, "name", None): getattr(field, "value", None)
+            for field in getattr(message, "fields", [])
+        }
+        if values.get("device_index") in ("creator", 0):
+            return {
+                "garmin_product": values.get("garmin_product"),
+                "software_version": values.get("software_version"),
+            }
+    return None
+
+
+def _describe_fit_field_alias(
+    spec: Dict[str, Any],
+    raw_name: str,
+    creator: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Describe one alias or candidate for the response's field_aliases."""
+    description: Dict[str, Any] = {
+        "raw": raw_name,
+        "confidence": spec["confidence"],
+        "evidence": spec["evidence"],
+    }
+    if spec["confidence"] == "candidate":
+        description["candidate_name"] = spec["name"]
+    if "confirmed_on" in spec:
+        description["confirmed_on"] = spec["confirmed_on"]
+        description["unconfirmed_firmware"] = creator not in spec["confirmed_on"]
+    return description
+
+
+# Garmin products seen on the account this summary was built against; others
+# are reported by number only.
+_GARMIN_PRODUCT_NAMES = {1570: "tempe", 4536: "fenix 8", 4607: "HRM 600"}
+
+# With wrist heart rate off, a fenix 8 rewrote the strap's device_info every
+# 1 to 3 seconds; announcements this close together are one connection.
+_FIT_SENSOR_STREAM_GAP_S = 3
+
+
+def _fit_sensor_serial(values: Dict[str, Any]) -> Any:
+    """Return a device_info serial number, or None if it is a placeholder.
+
+    The same per-second stream gave the strap serials with only the top
+    three bits set (0x20000000 to 0xE0000000) between real ones.
+    """
+    serial = values.get("serial_number")
+    if isinstance(serial, int) and serial & 0x1FFFFFFF == 0:
+        return None
+    return serial
+
+
+def _count_fit_connects(timestamps: List[Any]) -> int:
+    """Count runs of announcements more than a stream gap apart."""
+    connects = 0
+    previous = None
+    for timestamp in timestamps:
+        if (
+            previous is None
+            or not isinstance(timestamp, datetime.datetime)
+            or not isinstance(previous, datetime.datetime)
+            or (timestamp - previous).total_seconds() > _FIT_SENSOR_STREAM_GAP_S
+        ):
+            connects += 1
+        previous = timestamp
+    return connects
+
+
+def _fit_message_values(message: Any) -> Dict[str, Any]:
+    """Map a message's field names (aliases included) to their first value."""
+    values: Dict[str, Any] = {}
+    for field in getattr(message, "fields", []):
+        values.setdefault(
+            _fit_field_name(field, message), getattr(field, "value", None)
+        )
+    return values
+
+
+def _summarize_fit_heart_rate(records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Count heart_rate and strap-only HR samples across the record stream."""
+    start = next(
+        (r["timestamp"] for r in records if r.get("timestamp") is not None),
+        None,
+    )
+    strap = [r for r in records if r.get("strap_heart_rate") is not None]
+    summary: Dict[str, Any] = {
+        "records": len(records),
+        "heart_rate_samples": sum(
+            r.get("heart_rate") is not None for r in records
+        ),
+        "strap_heart_rate_samples": len(strap),
+    }
+    if strap:
+        summary["strap_matches_heart_rate"] = sum(
+            r["strap_heart_rate"] == r.get("heart_rate") for r in strap
+        )
+        if start is not None and isinstance(start, datetime.datetime):
+            elapsed = [
+                int((r["timestamp"] - start).total_seconds())
+                for r in strap
+                if isinstance(r.get("timestamp"), datetime.datetime)
+            ]
+            if elapsed:
+                summary["strap_first_elapsed_s"] = elapsed[0]
+                summary["strap_last_elapsed_s"] = elapsed[-1]
+    return summary
+
+
+def _fit_watch_utc_offset(fit_messages: List[Any]) -> Optional[datetime.timedelta]:
+    """The watch's UTC offset, from the activity message, or None.
+
+    FIT timestamps are UTC. The activity message also carries
+    local_timestamp, the watch's wall clock at the same instant, so their
+    difference is the offset the watch was using when the activity ended.
+    It is rounded to the minute and must be a real-world offset (within
+    -12:00..+14:00), otherwise it is treated as unknown.
+    """
+    for message in fit_messages:
+        if str(getattr(message, "name", None) or "") != "activity":
+            continue
+        values = _fit_message_values(message)
+        utc = values.get("timestamp")
+        local = values.get("local_timestamp")
+        if not isinstance(utc, datetime.datetime) or not isinstance(
+            local, datetime.datetime
+        ):
+            continue
+        if utc.tzinfo is not None or local.tzinfo is not None:
+            continue
+        minutes = round((local - utc).total_seconds() / 60)
+        if -12 * 60 <= minutes <= 14 * 60:
+            return datetime.timedelta(minutes=minutes)
+    return None
+
+
+def _format_utc_offset(offset: datetime.timedelta) -> str:
+    minutes = int(offset.total_seconds() // 60)
+    sign = "-" if minutes < 0 else "+"
+    hours, mins = divmod(abs(minutes), 60)
+    return f"{sign}{hours:02d}:{mins:02d}"
+
+
+def _fit_zoned_times(
+    name: str, value: Any, watch_offset: Optional[datetime.timedelta]
+) -> Dict[str, Any]:
+    """name_gmt (UTC) and, when the watch offset is known, name_local.
+
+    Both are ISO 8601 with an explicit offset. A value that isn't a naive
+    FIT datetime is passed through under name_gmt unchanged.
+    """
+    if not isinstance(value, datetime.datetime) or value.tzinfo is not None:
+        return {f"{name}_gmt": _json_safe_fit_value(value)}
+    utc = value.replace(tzinfo=datetime.timezone.utc)
+    times = {f"{name}_gmt": utc.isoformat()}
+    if watch_offset is not None:
+        times[f"{name}_local"] = utc.astimezone(
+            datetime.timezone(watch_offset)
+        ).isoformat()
+    return times
+
+
+def _summarize_fit_devices(
+    fit_messages: List[Any], creator: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """Summarize external sensors from device_info, one row per channel.
+
+    A row is one serial number on one source (ANT+, BLE) as one sensor type.
+    The watch writes device_info for every sensor at the start and end of an
+    activity and again whenever a sensor connects, so a sensor's connects are
+    its distinct device_info timestamps outside the closing burst, with
+    announcements a few seconds apart counted once. Rows are
+    not merged: a strap that reports over several channels or serials shows
+    as several rows, with a note.
+    """
+    device_infos = [
+        _fit_message_values(message)
+        for message in fit_messages
+        if str(getattr(message, "name", None) or "") == "device_info"
+    ]
+    creator_timestamps = [
+        values.get("timestamp")
+        for values in device_infos
+        if values.get("device_index") in ("creator", 0)
+    ]
+    # Only a second creator burst marks the end of the activity.
+    end_timestamp = creator_timestamps[-1] if len(creator_timestamps) > 1 else None
+
+    def sensor_type(values: Dict[str, Any]) -> Any:
+        for name in ("antplus_device_type", "ble_device_type", "device_type"):
+            if values.get(name) is not None:
+                return values[name]
+        return None
+
+    external = [
+        values for values in device_infos
+        if values.get("source_type") not in (None, "local")
+    ]
+    # Some ANT+ announcements omit the serial; take it from the same channel.
+    serial_by_channel: Dict[tuple, Any] = {}
+    for values in external:
+        channel = (
+            values.get("device_index"),
+            values.get("source_type"),
+            sensor_type(values),
+        )
+        if _fit_sensor_serial(values) is not None:
+            serial_by_channel.setdefault(channel, _fit_sensor_serial(values))
+
+    rows: Dict[tuple, Dict[str, Any]] = {}
+    for values in external:
+        kind = sensor_type(values)
+        source = values.get("source_type")
+        serial = _fit_sensor_serial(values)
+        if serial is None:
+            serial = serial_by_channel.get(
+                (values.get("device_index"), source, kind)
+            )
+        row = rows.setdefault((serial, source, kind), {
+            "serial_number": serial,
+            "source_type": source,
+            "sensor_type": kind,
+            "device_indexes": [],
+            "timestamps": [],
+            "battery_status": [],
+            "battery_level": [],
+        })
+        product = values.get("garmin_product") or values.get("product")
+        if product is not None:
+            row["product"] = product
+            if product in _GARMIN_PRODUCT_NAMES:
+                row["product_name"] = _GARMIN_PRODUCT_NAMES[product]
+        for name in ("manufacturer", "software_version"):
+            if values.get(name) is not None:
+                row[name] = values[name]
+        if values.get("device_index") not in row["device_indexes"]:
+            row["device_indexes"].append(values.get("device_index"))
+        if values.get("timestamp") not in row["timestamps"]:
+            row["timestamps"].append(values.get("timestamp"))
+        for name in ("battery_status", "battery_level"):
+            if values.get(name) is not None:
+                row[name].append(values[name])
+
+    watch_offset = _fit_watch_utc_offset(fit_messages)
+
+    sensors = []
+    for row in rows.values():
+        timestamps = row.pop("timestamps")
+        connects = [t for t in timestamps if t != end_timestamp]
+        for name, value in (("first_seen", timestamps[0]), ("last_seen", timestamps[-1])):
+            row.update(_fit_zoned_times(name, value, watch_offset))
+        row["connects"] = _count_fit_connects(connects)
+        row["reconnects"] = max(row["connects"] - 1, 0)
+        if end_timestamp is not None:
+            row["present_at_end"] = end_timestamp in timestamps
+        for name in ("battery_status", "battery_level"):
+            readings = row.pop(name)
+            if readings:
+                row[f"{name}_first"] = readings[0]
+                row[f"{name}_last"] = readings[-1]
+        sensors.append(row)
+
+    notes = []
+    sources_by_serial: Dict[Any, set] = {}
+    serials_by_product: Dict[Any, set] = {}
+    for row in sensors:
+        if row["serial_number"] is None:
+            continue
+        sources_by_serial.setdefault(row["serial_number"], set()).add(
+            f"{row['source_type']}/{row['sensor_type']}"
+        )
+        if "product" in row:
+            serials_by_product.setdefault(row["product"], set()).add(
+                row["serial_number"]
+            )
+    for serial, sources in sources_by_serial.items():
+        if len(sources) > 1:
+            notes.append(
+                f"Serial {serial} reports on {len(sources)} channels: "
+                f"{', '.join(sorted(sources))}."
+            )
+    for product, serials in serials_by_product.items():
+        if len(serials) > 1:
+            name = _GARMIN_PRODUCT_NAMES.get(product, f"product {product}")
+            notes.append(
+                f"{name} reports {len(serials)} serial numbers "
+                f"({', '.join(str(s) for s in sorted(serials))}); one physical "
+                "device can announce more than one."
+            )
+
+    summary: Dict[str, Any] = {"sensors": sensors}
+    if watch_offset is not None:
+        summary["watch_utc_offset"] = _format_utc_offset(watch_offset)
+    if creator is not None:
+        summary["creator"] = {
+            **creator,
+            "product_name": _GARMIN_PRODUCT_NAMES.get(creator["garmin_product"]),
+        }
+    records = [
+        _fit_message_values(message)
+        for message in fit_messages
+        if str(getattr(message, "name", None) or "") == "record"
+    ]
+    if records:
+        summary["heart_rate"] = _summarize_fit_heart_rate(records)
+    if notes:
+        summary["notes"] = notes
+    field_aliases = {}
+    for message_name, definition_number in (("device_info", 32), ("record", 144)):
+        spec = _fit_field_spec_for_key((message_name, definition_number))
+        field_aliases[f"{message_name}.{spec['name']}"] = _describe_fit_field_alias(
+            spec, f"unknown_{definition_number}", creator
+        )
+    summary["field_aliases"] = field_aliases
+    return summary
+
+
 def _parse_fit_messages(
     raw: bytes,
     *,
@@ -391,6 +1108,10 @@ def _parse_fit_messages(
     include_records: bool = False,
     message_offset: int = 0,
     message_limit: int = 1000,
+    fields: Optional[List[str]] = None,
+    output_format: FitMessagesFormat = "verbose",
+    max_response_chars: int = FIT_MESSAGES_MAX_RESPONSE_CHARS,
+    every_n: int = 1,
 ) -> Dict[str, Any]:
     """Parse all FIT messages/fields with safe high-frequency pagination.
 
@@ -399,12 +1120,45 @@ def _parse_fit_messages(
     counted but omitted by default. Other message types with more than 100
     instances are also inventoried but omitted from unfiltered default results.
     Explicitly filtered results use general pagination so a long activity
-    cannot accidentally exceed MCP result limits.
+    cannot accidentally exceed MCP result limits. A page also ends early once
+    its estimated size reaches max_response_chars.
+
+    fields keeps only the named fields (plus timestamp) in each message.
+    "compact" returns each message's fields as {name: value} without nulls or
+    decoder metadata; "columnar" also pivots them into per-type arrays.
+
+    every_n keeps every nth record message (the first, then every nth after
+    it); other message types are never downsampled.
     """
     if message_offset < 0:
         raise ValueError("message_offset must be at least 0")
     if not 1 <= message_limit <= 5000:
         raise ValueError("message_limit must be between 1 and 5000")
+    if not 1 <= every_n <= 3600:
+        raise ValueError("every_n must be between 1 and 3600")
+    if output_format not in ("verbose", "compact", "columnar", "device_summary"):
+        raise ValueError(
+            'output_format must be "verbose", "compact", "columnar", '
+            'or "device_summary"'
+        )
+
+    selected_fields = None
+    if fields is not None:
+        selected_fields = {
+            str(field_name).strip().lower()
+            for field_name in fields
+            if str(field_name).strip()
+        }
+        selected_fields.add("timestamp")
+
+    def field_is_selected(field: Any, message: Any) -> bool:
+        if selected_fields is None:
+            return True
+        if _fit_field_name(field, message).lower() in selected_fields:
+            return True
+        # Callers may keep using unknown_NNN after a field gains a name.
+        definition_number = _fit_field_definition_number(field)
+        return f"unknown_{definition_number}" in selected_fields
 
     selected_types = None
     if message_types is not None:
@@ -419,12 +1173,22 @@ def _parse_fit_messages(
     fitfile = fitparse.FitFile(io.BytesIO(fit_bytes))
     fit_messages = list(fitfile.get_messages())
     message_counts: Dict[str, int] = {}
+    creator = _fit_creator_device(fit_messages)
+    field_aliases: Dict[str, Dict[str, Any]] = {}
 
     # Inventory without constructing JSON-shaped copies. Only the requested
     # page is serialized below.
     for message in fit_messages:
         message_type = str(getattr(message, "name", None) or "unknown")
         message_counts[message_type] = message_counts.get(message_type, 0) + 1
+
+    if output_format == "device_summary":
+        return {
+            "fit_size_bytes": len(fit_bytes),
+            "message_counts": message_counts,
+            "format": output_format,
+            **_summarize_fit_devices(fit_messages, creator),
+        }
 
     # An unfiltered request should be useful as an inventory without returning
     # thousands of vendor-specific samples whose semantics are not yet known.
@@ -447,40 +1211,90 @@ def _parse_fit_messages(
             return False
         return message_type not in omitted_high_frequency_types
 
+    def eligible_count(message_type: str, count: int) -> int:
+        if message_type.lower() == "record":
+            return -(-count // every_n)
+        return count
+
+    def is_strided_out(message_type: str, type_index: int) -> bool:
+        return message_type.lower() == "record" and type_index % every_n != 0
+
     total_eligible_count = sum(
-        count
+        eligible_count(message_type, count)
         for message_type, count in message_counts.items()
         if message_type_is_eligible(message_type)
     )
     page_end = message_offset + message_limit
     messages: List[Dict[str, Any]] = []
+    units: Dict[str, Dict[str, str]] = {}
     eligible_index = 0
     seen_type_counts: Dict[str, int] = {}
+    # Reserve room for the inventory, pagination, and units envelope.
+    size_budget = max_response_chars - 2 * len(json.dumps(message_counts)) - 4096
+    page_chars = 0
+    truncated_by_size = False
     for message_index, message in enumerate(fit_messages):
         message_type = str(getattr(message, "name", None) or "unknown")
         type_index = seen_type_counts.get(message_type, 0)
         seen_type_counts[message_type] = type_index + 1
-        if not message_type_is_eligible(message_type):
+        if not message_type_is_eligible(message_type) or is_strided_out(
+            message_type, type_index
+        ):
             continue
 
         if message_offset <= eligible_index < page_end:
+            selected_message_fields = [
+                field
+                for field in getattr(message, "fields", [])
+                if field_is_selected(field, message)
+            ]
+            serialized_fields = [
+                _serialize_fit_field(field, message)
+                for field in selected_message_fields
+            ]
+            for field, serialized_field in zip(
+                selected_message_fields, serialized_fields
+            ):
+                raw_name = serialized_field.get("raw_name")
+                if raw_name is None and "candidate_name" in serialized_field:
+                    raw_name = serialized_field["name"]
+                alias_key = f"{message_type}.{serialized_field['name']}"
+                if raw_name and alias_key not in field_aliases:
+                    field_aliases[alias_key] = _describe_fit_field_alias(
+                        _fit_field_spec(field, message), raw_name, creator
+                    )
             serialized_message: Dict[str, Any] = {
                 "message_index": message_index,
                 "type_index": type_index,
                 "type": message_type,
+            }
+            if output_format == "verbose":
                 # A list rather than an object preserves duplicate/unknown field
                 # definitions instead of overwriting fields that share a name.
-                "fields": [
-                    _serialize_fit_field(field, message)
-                    for field in getattr(message, "fields", [])
-                ],
-            }
-            global_message_number = _fit_global_message_number(message)
-            if global_message_number is not None:
-                serialized_message["global_message_number"] = (
-                    global_message_number
+                serialized_message["fields"] = serialized_fields
+                global_message_number = _fit_global_message_number(message)
+                if global_message_number is not None:
+                    serialized_message["global_message_number"] = (
+                        global_message_number
+                    )
+            else:
+                serialized_message["fields"] = _compact_fit_fields(
+                    serialized_fields
                 )
+
+            message_chars = _estimated_message_chars(
+                serialized_message, output_format
+            )
+            if messages and page_chars + message_chars > size_budget:
+                truncated_by_size = True
+                break
+            page_chars += message_chars
             messages.append(serialized_message)
+            if output_format != "verbose":
+                type_units = units.setdefault(message_type, {})
+                for field in serialized_fields:
+                    if "units" in field and field["value"] is not None:
+                        type_units.setdefault(field["name"], field["units"])
         eligible_index += 1
         if eligible_index >= page_end:
             break
@@ -506,6 +1320,8 @@ def _parse_fit_messages(
         "total_count": record_count,
         "returned_count": returned_record_count,
     }
+    if every_n > 1:
+        record_stream["every_n"] = every_n
     if not include_records and records_selected and record_count:
         record_stream["hint"] = (
             "Set include_records=true and use message pagination to retrieve records."
@@ -519,15 +1335,35 @@ def _parse_fit_messages(
     }
     if message_offset + len(messages) < total_eligible_count:
         pagination["next_offset"] = message_offset + len(messages)
+    if truncated_by_size:
+        pagination["truncated_by_size"] = True
+        pagination["hint"] = (
+            "Page ended early to stay under "
+            f"{FIT_MESSAGES_MAX_RESPONSE_CHARS} characters. "
+            "Continue from next_offset, or narrow it with fields and "
+            'output_format="columnar".'
+        )
 
-    result = {
+    result: Dict[str, Any] = {
         "fit_size_bytes": len(fit_bytes),
         "message_counts": message_counts,
         "returned_message_counts": returned_counts,
         "record_stream": record_stream,
         "pagination": pagination,
-        "messages": messages,
     }
+    if output_format != "verbose":
+        result["format"] = output_format
+        result["units"] = {
+            message_type: type_units
+            for message_type, type_units in units.items()
+            if type_units
+        }
+    if output_format == "columnar":
+        result["columns"] = _columnar_fit_messages(messages)
+    else:
+        result["messages"] = messages
+    if field_aliases:
+        result["field_aliases"] = field_aliases
     if omitted_high_frequency_types:
         result["omitted_high_frequency_message_types"] = {
             message_type: {
@@ -544,6 +1380,10 @@ def _parse_fit_messages(
 # ---------------------------------------------------------------------------
 # Download directory config (for download_activity_file / set_fit_download_dir)
 # ---------------------------------------------------------------------------
+
+# Garmin parentTypeId for parent activity types, so a parent filter keeps
+# subtypes whose typeKey lacks the parent name (e.g. virtual_run -> running).
+_PARENT_TYPE_IDS = {"running": 1, "cycling": 2}
 
 _DEFAULT_FIT_CONFIG = "~/.garminconnect_fit_config.json"
 
@@ -813,7 +1653,7 @@ def _detect_climbs(
     climbs = []
     in_climb = False
     climb_start_idx = 0
-    flat_count = 0
+    flat_start_idx = None
     flat_s = 0
     FLAT_TOLERANCE_S = 30
     held_s = _record_seconds(records)
@@ -827,24 +1667,25 @@ def _detect_climbs(
             if grade >= min_avg_grade_pct:
                 in_climb = True
                 climb_start_idx = i
-                flat_count = 0
+                flat_start_idx = None
                 flat_s = 0
         else:
             if grade < min_avg_grade_pct:
-                flat_count += 1
+                if flat_start_idx is None:
+                    flat_start_idx = i
                 flat_s += held_s[i]
                 if flat_s > FLAT_TOLERANCE_S:
                     # End the climb at where the flat started
-                    end_idx = i - flat_count
+                    end_idx = flat_start_idx - 1
                     climb = _summarize_climb(records, climb_start_idx, end_idx, held_s)
                     if (climb.get("elevation_gain_m", 0) >= min_elevation_gain_m and
                             climb.get("duration_s", 0) >= min_duration_s):
                         climbs.append(climb)
                     in_climb = False
-                    flat_count = 0
+                    flat_start_idx = None
                     flat_s = 0
             else:
-                flat_count = 0
+                flat_start_idx = None
                 flat_s = 0
 
     # Close any open climb at end of ride
@@ -874,9 +1715,6 @@ def _summarize_climb(
     end_alt = segment[-1].get("altitude_m")
     elevation_gain = (end_alt - start_alt) if (start_alt is not None and end_alt is not None) else None
 
-    powers = [r["power_w"] for r in segment if r.get("power_w") is not None]
-    cadences = [r["cadence_rpm"] for r in segment if r.get("cadence_rpm") is not None]
-    hrs = [r["heart_rate_bpm"] for r in segment if r.get("heart_rate_bpm") is not None]
     grades = [r["grade_pct"] for r in segment if r.get("grade_pct") is not None]
     speeds = [
         (r["speed_mps"], held) for r, held in zip(segment, segment_held_s)
@@ -902,18 +1740,21 @@ def _summarize_climb(
         total_dist = sum(s * held for s, held in speeds)  # m/s * s = m per record
         result["distance_m"] = round(total_dist)
 
+    for field, output, digits in (
+        ("grade_pct", "avg_grade_pct", 1),
+        ("power_w", "avg_power_w", 0),
+        ("cadence_rpm", "avg_cadence_rpm", 0),
+        ("heart_rate_bpm", "avg_hr_bpm", 0),
+    ):
+        samples = [(r[field], held) for r, held in zip(segment, segment_held_s)
+                   if r.get(field) is not None and held > 0]
+        duration = sum(held for _, held in samples)
+        if duration:
+            average = sum(value * held for value, held in samples) / duration
+            result[output] = round(average, digits) if digits else round(average)
+
     if grades:
-        result["avg_grade_pct"] = round(_safe_avg(grades), 1)
         result["max_grade_pct"] = round(max(grades), 1)
-
-    if powers:
-        result["avg_power_w"] = round(_safe_avg(powers))
-
-    if cadences:
-        result["avg_cadence_rpm"] = round(_safe_avg(cadences))
-
-    if hrs:
-        result["avg_hr_bpm"] = round(_safe_avg(hrs))
 
     return result
 
@@ -948,7 +1789,7 @@ def _grade_analysis(records: List[Dict]) -> Optional[Dict]:
             bucket = "moderate"
         else:
             bucket = "steep"
-        bins[bucket]["records"].append(rec)
+        bins[bucket]["records"].append((rec, held))
         bins[bucket]["time_s"] += held
 
     if not has_grade:
@@ -960,15 +1801,15 @@ def _grade_analysis(records: List[Dict]) -> Optional[Dict]:
         if not recs:
             continue
         entry: Dict[str, Any] = {"time_s": data["time_s"]}
-        powers = [r["power_w"] for r in recs if r.get("power_w") is not None]
-        cadences = [r["cadence_rpm"] for r in recs if r.get("cadence_rpm") is not None]
-        hrs = [r["heart_rate_bpm"] for r in recs if r.get("heart_rate_bpm") is not None]
-        if powers:
-            entry["avg_power_w"] = round(_safe_avg(powers))
-        if cadences:
-            entry["avg_cadence_rpm"] = round(_safe_avg(cadences))
-        if hrs:
-            entry["avg_hr_bpm"] = round(_safe_avg(hrs))
+        for field, output in (
+            ("power_w", "avg_power_w"),
+            ("cadence_rpm", "avg_cadence_rpm"),
+            ("heart_rate_bpm", "avg_hr_bpm"),
+        ):
+            samples = [(r[field], held) for r, held in recs if r.get(field) is not None and held > 0]
+            duration = sum(held for _, held in samples)
+            if duration:
+                entry[output] = round(sum(value * held for value, held in samples) / duration)
         result[key] = entry
 
     return result if result else None
@@ -981,8 +1822,9 @@ def _grade_analysis(records: List[Dict]) -> Optional[Dict]:
 def _compute_hr_drift(records: List[Dict]) -> Optional[Dict]:
     """Compute aerobic decoupling (HR drift vs. power over the ride).
 
-    Splits the ride into first and second halves by record count.
-    Computes power:HR ratio for each half.
+    Splits the valid recorded time into equal halves and weights power and HR
+    by the duration each sample covers. Missing samples and paused time do not
+    count towards either half.
     Drift % = change in ratio from first to second half.
     Negative drift = HR increased relative to power (decoupling = less efficient).
     """
@@ -993,25 +1835,27 @@ def _compute_hr_drift(records: List[Dict]) -> Optional[Dict]:
     for r, held in zip(records, _record_seconds(records)):
         if (r.get("power_w") is not None and r.get("heart_rate_bpm") is not None
                 and r["heart_rate_bpm"] > 0):
-            filtered.append(r)
+            filtered.append((r, held))
             filtered_s += held
 
     if filtered_s < MIN_DURATION_S:
         return None
 
-    mid = len(filtered) // 2
-    first_half = filtered[:mid]
-    second_half = filtered[mid:]
+    midpoint = filtered_s / 2
+    elapsed = 0
+    # The duration factors cancel in the ratio of the two weighted averages.
+    totals = [[0.0, 0.0], [0.0, 0.0]]
+    for record, held in filtered:
+        first_s = max(0, min(held, midpoint - elapsed))
+        for total, duration in zip(totals, (first_s, held - first_s)):
+            total[0] += record["power_w"] * duration
+            total[1] += record["heart_rate_bpm"] * duration
+        elapsed += held
 
-    def power_hr_ratio(recs):
-        avg_p = _safe_avg([r["power_w"] for r in recs])
-        avg_hr = _safe_avg([r["heart_rate_bpm"] for r in recs])
-        if avg_p is None or avg_hr is None or avg_hr == 0:
-            return None
-        return avg_p / avg_hr
+    def power_hr_ratio(total):
+        return total[0] / total[1] if total[1] else None
 
-    r1 = power_hr_ratio(first_half)
-    r2 = power_hr_ratio(second_half)
+    r1, r2 = (power_hr_ratio(total) for total in totals)
 
     if r1 is None or r2 is None or r1 == 0:
         return None
@@ -1051,23 +1895,44 @@ def _compute_temperature_stats(records: List[Dict]) -> Optional[Dict]:
     if not temps:
         return None
 
-    avg_temp = _safe_avg(temps)
+    samples = [(r, held) for r, held in zip(records, _record_seconds(records))
+               if r.get("temperature_c") is not None and held > 0]
+    if not samples:
+        # Identical timestamps provide no durations; retain the sample-based
+        # fallback instead of dividing by zero or discarding the summary.
+        samples = [(r, 1) for r in records if r.get("temperature_c") is not None]
+    total_s = sum(held for _, held in samples)
+    avg_temp = sum(r["temperature_c"] * held for r, held in samples) / total_s
     temp_min = min(temps)
     temp_max = max(temps)
 
-    # Compare HR and power in coolest vs hottest third of records
-    sorted_by_temp = sorted(
-        [r for r in records if r.get("temperature_c") is not None],
-        key=lambda r: r["temperature_c"]
-    )
-    third = max(1, len(sorted_by_temp) // 3)
-    coolest = sorted_by_temp[:third]
-    hottest = sorted_by_temp[-third:]
+    # Select equal-duration thirds, sharing a boundary proportionally across
+    # equal temperatures so their original record order cannot bias a result.
+    groups: Dict[Any, list] = {}
+    for record, held in samples:
+        groups.setdefault(record["temperature_c"], []).append((record, held))
 
-    cool_hr = _safe_round(_safe_avg([r["heart_rate_bpm"] for r in coolest if r.get("heart_rate_bpm")]))
-    hot_hr = _safe_round(_safe_avg([r["heart_rate_bpm"] for r in hottest if r.get("heart_rate_bpm")]))
-    cool_power = _safe_round(_safe_avg([r["power_w"] for r in coolest if r.get("power_w") is not None]))
-    hot_power = _safe_round(_safe_avg([r["power_w"] for r in hottest if r.get("power_w") is not None]))
+    def third_averages(start: float, end: float) -> tuple:
+        weighted = {"heart_rate_bpm": [0.0, 0.0], "power_w": [0.0, 0.0]}
+        position = 0.0
+        for temperature in sorted(groups):
+            group = groups[temperature]
+            group_s = sum(held for _, held in group)
+            overlap = max(0.0, min(position + group_s, end) - max(position, start))
+            fraction = overlap / group_s
+            for record, held in group:
+                duration = held * fraction
+                for field, (value_sum, seconds) in weighted.items():
+                    value = record.get(field)
+                    if value is not None and (field != "heart_rate_bpm" or value):
+                        weighted[field] = [value_sum + value * duration, seconds + duration]
+            position += group_s
+        return tuple(_safe_round(value_sum / seconds) if seconds else None
+                     for value_sum, seconds in weighted.values())
+
+    third = total_s / 3
+    cool_hr, cool_power = third_averages(0, third)
+    hot_hr, hot_power = third_averages(total_s - third, total_s)
 
     result: Dict[str, Any] = {
         "avg_temp_c": _safe_round(avg_temp),
@@ -1108,18 +1973,40 @@ def _get_rider_weight_kg(activity_date_str: str) -> Optional[Tuple[float, str]]:
         )
         weight_list = (data or {}).get("dateWeightList") or []
         readings = [
-            (entry.get("calendarDate"), entry.get("weight"))
+            (entry.get("calendarDate"), entry.get("date"), entry.get("weight"))
             for entry in weight_list
             if isinstance(entry, dict)
         ]
         readings = [
-            (day, weight_g) for day, weight_g in readings
+            (day, measured_ms, weight_g) for day, measured_ms, weight_g in readings
             if day and weight_g and day <= activity_date_str
         ]
         if not readings:
             return None
-        day, weight_g = max(readings)
+        # Latest day wins; same-day weigh-ins go by measurement time (epoch ms),
+        # not by weight.
+        day, _, weight_g = max(
+            readings,
+            key=lambda r: (
+                r[0], r[1] if isinstance(r[1], (int, float)) else float("-inf")
+            ),
+        )
         return round(weight_g / 1000.0, 2), day
+    except Exception:
+        pass
+    return None
+
+
+def _activity_local_date(activity_id) -> Optional[str]:
+    """Local start date (YYYY-MM-DD) from the activity summary, or None."""
+    if garmin_client is None:
+        return None
+    try:
+        activity = garmin_client.get_activity(activity_id)
+        summary = activity.get("summaryDTO") if isinstance(activity, dict) else None
+        start_local = summary.get("startTimeLocal") if isinstance(summary, dict) else None
+        if isinstance(start_local, str):
+            return datetime.date.fromisoformat(start_local[:10]).isoformat()
     except Exception:
         pass
     return None
@@ -1283,6 +2170,33 @@ def _compute_hrv_metrics(rr_intervals_s: List[float]) -> Optional[Dict]:
     }
 
 
+_FIT_EPOCH = datetime.datetime(1989, 12, 31)
+# Real-world UTC offsets span UTC-12:00 .. UTC+14:00.
+_MIN_UTC_OFFSET_MIN = -12 * 60
+_MAX_UTC_OFFSET_MIN = 14 * 60
+
+
+def _fit_utc_offset(timestamp, local_timestamp) -> Optional[datetime.timedelta]:
+    """Watch UTC offset from a FIT ``activity`` message, or None.
+
+    ``timestamp`` is UTC; ``local_timestamp`` is the same instant on the
+    watch's local clock (a naive datetime, or raw seconds since the FIT epoch).
+    """
+    utc = _parse_fit_timestamp(timestamp)
+    if isinstance(local_timestamp, (int, float)) and not isinstance(local_timestamp, bool):
+        local = _FIT_EPOCH + datetime.timedelta(seconds=local_timestamp)
+    elif isinstance(local_timestamp, datetime.datetime):
+        local = local_timestamp.replace(tzinfo=None)
+    else:
+        local = _parse_fit_timestamp(local_timestamp)
+    if utc is None or local is None:
+        return None
+    minutes = round((local - utc).total_seconds() / 60)
+    if not _MIN_UTC_OFFSET_MIN <= minutes <= _MAX_UTC_OFFSET_MIN:
+        return None
+    return datetime.timedelta(minutes=minutes)
+
+
 def _curate_session(message) -> Dict[str, Any]:
     """Curate one FIT ``session`` message into the tool's session summary."""
     session = {
@@ -1379,6 +2293,8 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
     # Requires "Log HRV" enabled on the watch AND a chest strap paired.
     rr_pairs: List[tuple] = []  # (record_timestamp, rr_seconds)
     last_record_ts = None
+    # Watch UTC offset, from the FIT 'activity' message
+    utc_offset: Optional[datetime.timedelta] = None
 
     # Track last values for context at shift time
     last_cadence: Optional[float] = None
@@ -1392,6 +2308,17 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
         # ------------------------------------------------------------------
         if msg_type == "session":
             sessions.append(_curate_session(message))
+
+        # ------------------------------------------------------------------
+        # Activity summary: UTC timestamp + local timestamp give the offset
+        # ------------------------------------------------------------------
+        elif msg_type == "activity":
+            offset = _fit_utc_offset(
+                _get_field(message, "timestamp"),
+                _get_field(message, "local_timestamp"),
+            )
+            if offset is not None:
+                utc_offset = offset
 
         # ------------------------------------------------------------------
         # Lap data
@@ -1590,6 +2517,11 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
     else:
         session = sessions[0] if sessions else {}
 
+    # FIT start_time is UTC; the ride's local calendar day can differ.
+    session_start = _parse_fit_timestamp(session.get("start_time"))
+    if utc_offset is not None and session_start is not None:
+        session["start_date_local"] = (session_start + utc_offset).date().isoformat()
+
     # Devices that don't write the record grade field: derive it from
     # altitude + distance so climbs, grade bins and shift terrain still work.
     grade_source = _derive_grades(records) if records else None
@@ -1759,6 +2691,9 @@ def register_tools(app):
         include_records: bool = False,
         message_offset: int = 0,
         message_limit: int = 1000,
+        fields: Optional[List[str]] = None,
+        output_format: FitMessagesFormat = "verbose",
+        every_n: int = 1,
     ) -> str:
         """Retrieve and generically parse an activity's original FIT file.
 
@@ -1785,6 +2720,53 @@ def register_tools(app):
         ["session", "lap", "set", "exercise_title"]. Message type names are
         case-insensitive and should use FIT/fitparse snake_case names.
 
+        Verbose records cost several KB each. For a record stream, pass the
+        fields you need and output_format="columnar", e.g.
+        fields=["heart_rate", "enhanced_respiration_rate"] returns one array
+        per field for a whole run in a single page. Fields missing from
+        fitparse's profile appear as unknown_<definition number>; record field
+        108 is decoded as enhanced_respiration_rate (breaths/min).
+
+        Newer FIT SDK fields are named too (device_info battery_level, session
+        respiration and grade-adjusted speed, and others). Some undocumented
+        Garmin fields are renamed from live comparison with Garmin Connect.
+        Record: performance_condition (unknown_90), potential_stamina (137),
+        available_stamina (138), grade_adjusted_speed (140), body_battery
+        (143), step_speed_loss (146), step_speed_loss_percent (147),
+        wrist_heart_rate (136), and strap_heart_rate (144, HR from a chest
+        strap only). Session: begin/end_body_battery,
+        begin/end_potential_stamina and min_available_stamina. Message
+        unknown_140 (Firstbeat metrics): training_load, its likely
+        aerobic/anaerobic_training_load split, aerobic_training_effect,
+        anaerobic_training_effect, and final_performance_condition.
+        field_aliases
+        lists each renamed or candidate field in the response with its raw name, confidence (fit_sdk,
+        confirmed, likely, candidate), evidence, and the devices it was
+        checked on; unconfirmed_firmware=true means the file came from other
+        firmware, where Garmin may have moved the field. Candidates keep their
+        unknown_<n> name. fields accepts aliases and unknown_<n> names.
+
+        every_n downsamples the record stream to every nth record, e.g.
+        every_n=10 on a 1-second run keeps one sample per 10 records. Other
+        message types are never downsampled; pagination counts the
+        downsampled stream.
+
+        output_format="device_summary" replaces the messages with a sensor
+        health check built from device_info and the record stream: one row
+        per sensor serial, source (ANT+ or BLE), and sensor type, with
+        product, firmware, battery, connects/reconnects (announcements a
+        few seconds apart count once), and whether it was
+        still connected at the end, plus heart_rate vs strap_heart_rate
+        coverage. Rows are not merged; notes call out one serial on several
+        channels or one product under several serials. Each row's
+        first_seen_gmt/last_seen_gmt are UTC; first_seen_local/last_seen_local
+        use the watch's own UTC offset (watch_utc_offset, from the activity
+        message) and are omitted when the file doesn't record it.
+
+        Every response stays under about 1,000,000 characters. A page that
+        would exceed it ends early with pagination.truncated_by_size=true and
+        next_offset.
+
         Args:
             activity_id: Garmin activity ID.
             message_types: Optional list of FIT message types to return. Omit to
@@ -1792,6 +2774,15 @@ def register_tools(app):
             include_records: Include the high-frequency record stream (default false).
             message_offset: Zero-based offset within the selected message stream.
             message_limit: Maximum messages returned per call, 1-5000 (default 1000).
+            fields: Optional field names to keep in each message (timestamp is
+                    always kept). unknown_<n> names are accepted.
+            output_format: "verbose" (default; every field with decoder
+                           metadata), "compact" ({name: value}, nulls dropped,
+                           units listed once), or "columnar" (compact values
+                           as per-type arrays under "columns"), or
+                           "device_summary" (sensor health; ignores
+                           message_types, fields, and pagination).
+            every_n: Keep every nth record message, 1-3600 (default 1, all).
         """
         if not FITPARSE_AVAILABLE:
             return (
@@ -1812,13 +2803,37 @@ def register_tools(app):
 
             raw = bytes(downloaded)
             try:
-                parsed = _parse_fit_messages(
-                    raw,
-                    message_types=message_types,
-                    include_records=include_records,
-                    message_offset=message_offset,
-                    message_limit=message_limit,
-                )
+                size_budget = FIT_MESSAGES_MAX_RESPONSE_CHARS
+                while True:
+                    parsed = _parse_fit_messages(
+                        raw,
+                        message_types=message_types,
+                        include_records=include_records,
+                        message_offset=message_offset,
+                        message_limit=message_limit,
+                        fields=fields,
+                        output_format=output_format,
+                        max_response_chars=size_budget,
+                        every_n=every_n,
+                    )
+                    result = {
+                        "activity_id": activity_id,
+                        "source": "garmin_original_fit",
+                        **parsed,
+                    }
+                    text = _dump_fit_messages_result(result, output_format)
+                    # The page size is estimated; shrink the budget until the
+                    # dumped response fits or only one message remains.
+                    if (
+                        len(text) <= FIT_MESSAGES_MAX_RESPONSE_CHARS
+                        or "pagination" not in parsed
+                        or parsed["pagination"]["returned_count"] <= 1
+                    ):
+                        return text
+                    size_budget = int(
+                        size_budget * FIT_MESSAGES_MAX_RESPONSE_CHARS
+                        / len(text) * 0.95
+                    )
             except Exception as parse_err:
                 return json.dumps({
                     "error": str(parse_err),
@@ -1832,13 +2847,6 @@ def register_tools(app):
                         ),
                     },
                 }, indent=2)
-
-            result = {
-                "activity_id": activity_id,
-                "source": "garmin_original_fit",
-                **parsed,
-            }
-            return json.dumps(result, indent=2, ensure_ascii=False)
         except Exception as e:
             return f"Error downloading FIT data for activity {activity_id}: {str(e)}"
 
@@ -1925,10 +2933,15 @@ def register_tools(app):
 
             parsed["activity_id"] = activity_id
 
-            # W/kg: latest weigh-in on or before the activity date
+            # W/kg: latest weigh-in on or before the ride's local date.
+            # Weigh-in calendarDates are local, FIT start_time is UTC.
             session = parsed.get("session") or {}
-            start_time_str = session.get("start_time", "")
-            activity_date = start_time_str[:10] if start_time_str else None
+            activity_date = session.get("start_date_local") or _activity_local_date(
+                activity_id
+            )
+            if not activity_date:
+                start_time_str = session.get("start_time", "")
+                activity_date = start_time_str[:10] if start_time_str else None
             if activity_date:
                 weight = _get_rider_weight_kg(activity_date)
                 if weight:
@@ -1993,20 +3006,25 @@ def register_tools(app):
             if not activities:
                 return "No activities found."
 
-            # Keep a local sport guard too. Cycling's parent type includes
-            # virtual_ride, cyclocross, and e-bike types without either substring.
-            cycling_activities = [
-                a for a in activities
-                if requested_type in str((a.get("activityType") or {}).get("typeKey", "")).lower()
-                or requested_type == str((a.get("activityType") or {}).get("parentTypeId", ""))
-                or (
-                    requested_type == "cycling"
-                    and (
-                        str((a.get("activityType") or {}).get("parentTypeId", "")) == "2"
-                        or "biking" in str((a.get("activityType") or {}).get("typeKey", "")).lower()
-                    )
+            # Filter by sport type. A parent type also matches its subtypes via
+            # parentTypeId (virtual_run, ultra_run -> running; virtual_ride,
+            # road_biking -> cycling) even when the subtype's typeKey does not
+            # contain the parent's name. "cycling" also matches the *_biking typeKeys;
+            # other types must not pull in bike power.
+            parent_type_id = _PARENT_TYPE_IDS.get(requested_type)
+
+            def _matches(a):
+                a_type = a.get("activityType") or {}
+                type_key = str(a_type.get("typeKey", "")).lower()
+                parent_id = str(a_type.get("parentTypeId", ""))
+                return (
+                    requested_type in type_key
+                    or requested_type == parent_id
+                    or (parent_type_id is not None and parent_id == str(parent_type_id))
+                    or (requested_type == "cycling" and "biking" in type_key)
                 )
-            ]
+
+            cycling_activities = [a for a in activities if _matches(a)]
 
             if not cycling_activities:
                 return f"No {activity_type} activities found in the last {num_activities} activities."
