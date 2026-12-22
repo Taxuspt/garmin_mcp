@@ -25,7 +25,7 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server registers **159 tools** across 16 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.2):
+This MCP server registers **160 tools** across 16 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.2):
 
 - ✅ Activity Management (23 tools) - includes write tools for type, description, event type, perceived effort, feel, and exercise sets
 - ✅ Health & Wellness (33 tools) - includes custom lightweight summary tools
@@ -40,14 +40,44 @@ This MCP server registers **159 tools** across 16 functional modules using [pyth
 - ✅ User Profile (6 tools)
 - ✅ High-Level Workout Builders (7 tools) - create and schedule workouts without writing JSON
 - ✅ Courses (5 tools) - list / get details / upload GPX as course / download GPX / delete course
-- ✅ Activity Analysis (3 tools) - FIT file parsing, Power Duration Curve; requires power meter and/or Di2
+- ✅ Activity Analysis (4 tools) - FIT file parsing, resampled FIT streams, Power Duration Curve; requires power meter and/or Di2
 - ✅ Activity File Downloads (2 tools) - download activity files in FIT, GPX, TCX, or CSV format
 - ✅ Data Management (3 tools) - upload body composition, hydration, and blood pressure
 - ✅ Calendar Events (1 tool) - scheduled activities, workouts, and events
 
 The tool list is generated from these registrations by `scripts/generate_dxt_tools.py` and included in `dxt/manifest.json`. Activity Analysis and Activity File Downloads share one module.
 
-> **Note:** Activity Analysis tools require a compatible power meter (e.g., Garmin Rally, Favero Assioma, PowerTap P1) and/or Shimano Di2 / SRAM eTap electronic shifting. The `fitparse` dependency is installed automatically.
+> **Note:** Power/DI2-specific analyses require a compatible power meter (e.g., Garmin Rally, Favero Assioma, PowerTap P1) and/or Shimano Di2 / SRAM eTap electronic shifting. HR-only resampling does not. The `fitparse` dependency is installed automatically.
+
+### Resampled FIT streams
+
+`get_activity_resampled_stream(activity_id, fields=["hr", "power", "speed"], resolution="30s")`
+returns time-weighted **5s, 30s or 60s bins**, rather than raw FIT messages. It is
+included in the `activities` tool profile. Available numeric fields are `hr`
+(bpm), `power` (W), `speed` (m/s), `cadence` (FIT rpm), `temperature` (C), `grade`
+(%), `altitude` and `distance` (m). Altitude/distance use the last observed value;
+other fields use duration-weighted means. No power meter is needed for HR-only
+streams.
+
+- `time_basis="active"` removes explicit FIT timer pauses; `"elapsed"` preserves
+  wall-clock bins. Neither infers moving time from speed.
+- Values never carry across pauses. Across gaps over 5s, only one nominal sample
+  period is credited; the remainder is missing. This is a conservative coverage
+  heuristic, not evidence that a sensor failed. Missing values are absent, not
+  zero. `field_coverage_s` reports each bin's observed seconds per field.
+- `offset` and `page_size` paginate **bins**, not FIT messages (500 bins maximum).
+  Keep the same fields/resolution/time basis and pass the returned `source_sha256`
+  as `expected_source_sha256` on later pages to reject changed FIT data. Every
+  page downloads and decodes again; there is no disk cache.
+- Processing is bounded to 32 MiB compressed/decompressed payloads, 100,000
+  records, 1,000 timer events and seven elapsed days. Multi-session/multisport FIT
+  files are refused rather than silently merged. Original FIT does not reflect
+  all later Garmin Connect edits.
+
+This is a read-only extraction from #295: no authentication or dependency changes,
+threshold inference, physiology database, training-plan writes, GPS export, raw
+field aliases or sensor-health analysis. Use `get_activity_fit_messages` for the
+raw message view; the resampling tool does not replace it.
 
 ### Gear Notes
 
@@ -119,7 +149,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 159 tools by default, which is a lot of context for an
+This server registers 160 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -140,7 +170,7 @@ stops the server at startup with the list of known profiles.
 |---|---:|---|
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 53 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends |
-| `activities` | 41 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
+| `activities` | 42 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
 | `workouts` | 28 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
 | `training` | 38 | Training status, load, effect, VO2max, FTP, lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |
