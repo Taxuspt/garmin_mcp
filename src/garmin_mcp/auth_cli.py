@@ -15,6 +15,7 @@ from garminconnect import Garmin, GarminConnectAuthenticationError, GarminConnec
 
 from garmin_mcp.token_utils import (
     TOKEN_FILE_NAME,
+    describe_token_symlink,
     inspect_token_store,
     get_token_path,
     get_token_base64_path,
@@ -109,6 +110,12 @@ def authenticate(token_path: str, token_base64_path: str, force_reauth: bool = F
     token_path = resolve_token_path(token_path)
     token_base64_path = resolve_token_path(token_base64_path)
 
+    # Tokens could not be saved here, so stop before asking for credentials.
+    symlink_problem = describe_token_symlink(token_path, saving=True)
+    if symlink_problem:
+        print(f"\n✗ {symlink_problem}", file=sys.stderr)
+        return False
+
     # Check if tokens already exist and are valid
     if not force_reauth and token_exists(token_path):
         print(f"\nChecking existing tokens in '{token_path}'...")
@@ -151,7 +158,10 @@ def authenticate(token_path: str, token_base64_path: str, force_reauth: bool = F
 
         if result1 == "needs_mfa":
             mfa_code = get_mfa()
-            garmin.resume_login(result2, mfa_code)
+            # Not Garmin.resume_login(): it also loads the profile and raises if
+            # that fails, which would lose the tokens the MFA code just bought.
+            # The profile is checked below, after the tokens are saved.
+            garmin.client.resume_login(result2, mfa_code)
 
         # Save tokens to directory
         garmin.client.dump(token_path)
@@ -291,7 +301,8 @@ def verify_tokens(token_path: str, is_cn: bool = False) -> bool:
         return True
     else:
         print(f"✗ Tokens are invalid: {info['error']}")
-        print("\nRun 'garmin-mcp-auth --force-reauth' to re-authenticate.")
+        if not describe_token_symlink(token_path):
+            print("\nRun 'garmin-mcp-auth --force-reauth' to re-authenticate.")
         return False
 
 
@@ -338,6 +349,12 @@ def diagnose_tokens(token_path: str | None, is_cn: bool) -> bool:
     region = "garmin.cn" if is_cn else "garmin.com"
     print(f"  Region               : {region} (GARMIN_IS_CN={os.getenv('GARMIN_IS_CN') or '(not set)'})")
     print(f"  The MCP server loads tokens only from {TOKEN_FILE_NAME} in the directory above.")
+
+    symlink_problem = describe_token_symlink(info["path"])
+    if symlink_problem:
+        print("\n✗ The server cannot load tokens from this directory.")
+        print(f"  {symlink_problem}")
+        return False
 
     if not info["has_token_file"] or info["token_file_error"]:
         print("\n✗ The server cannot load tokens from this directory.")

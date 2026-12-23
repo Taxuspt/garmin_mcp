@@ -52,6 +52,34 @@ def resolve_token_path(path: str) -> str:
     return os.path.expanduser(expanded)
 
 
+def describe_token_symlink(token_path: str, saving: bool = False) -> str:
+    """Explain which symlink stops garminconnect from using a token path.
+
+    garminconnect 0.3.22 refuses a token path that is, or passes
+    through, a symlink not owned by root, so a planted link cannot redirect
+    tokens. It also refuses to read a token file that is itself a symlink.
+    Saving replaces such a file, so with ``saving`` only the first case counts.
+
+    Returns "" when no symlink is in the way.
+    """
+    path = Path(resolve_token_path(token_path))
+    for link in (path, *path.parents):
+        if link.is_symlink() and not (os.name == "posix" and link.lstat().st_uid == 0):
+            return (
+                f"Token path '{path}' goes through the symlink '{link}', which "
+                "garminconnect refuses to use. Set GARMINTOKENS (or --token-path) to "
+                f"the real path instead: '{os.path.realpath(path)}'."
+            )
+    token_file = path if path.is_file() else path / TOKEN_FILE_NAME
+    if not saving and hasattr(os, "O_NOFOLLOW") and token_file.is_symlink():
+        return (
+            f"Token file '{token_file}' is a symlink, which garminconnect refuses to "
+            "read. Replace it with a regular file, or run garmin-mcp-auth "
+            "--force-reauth to save new tokens there."
+        )
+    return ""
+
+
 def secure_token_dir(path: str) -> None:
     """Set owner-only permissions on a token directory and the files inside it.
 
@@ -127,6 +155,10 @@ def validate_tokens(token_path: str = None, is_cn: bool = False) -> Tuple[bool, 
     # Check if tokens exist
     if not token_exists(token_path):
         return False, f"Token directory not found: {token_path}"
+
+    symlink_problem = describe_token_symlink(token_path)
+    if symlink_problem:
+        return False, symlink_problem
 
     # Suppress stderr during validation to avoid confusing library error messages
     old_stderr = sys.stderr
@@ -361,6 +393,9 @@ def describe_token_failure(token_path: str, error: BaseException) -> str:
             f"Garmin rate-limited the login (429) while loading tokens from {where}. "
             "Wait a few minutes and retry."
         )
+    symlink_problem = describe_token_symlink(info["path"])
+    if symlink_problem:
+        return symlink_problem
     if not info["exists"]:
         return (
             f"No token directory at {where}. Run garmin-mcp-auth; it saves tokens "

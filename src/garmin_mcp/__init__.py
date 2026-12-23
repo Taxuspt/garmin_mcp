@@ -620,6 +620,12 @@ def init_api(email, password, tokenstore=None, tokenstore_base64=None, is_cn=Non
         # message hid all of that (#335).
         token_problem = token_utils.describe_token_failure(tokenstore, token_error)
 
+        # New tokens could not be saved here either, so do not spend a
+        # rate-limited password login on every server start.
+        if token_utils.describe_token_symlink(tokenstore, saving=True):
+            print(f"ERROR: {token_problem}\nThen restart your MCP client.\n", file=sys.stderr)
+            return None
+
         # The server never prompts for credentials; a TTY does not supply them.
         if not email or not password:
             print(

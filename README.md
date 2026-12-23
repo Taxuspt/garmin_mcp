@@ -579,7 +579,8 @@ untouched.
 
 garminconnect 0.3.22 rejects token paths through symlinks owned by a non-root
 user. If your token path is a symlink, point `GARMINTOKENS` at the real
-directory instead.
+directory instead. `garmin_tokens.json` itself must also be a regular file.
+`garmin-mcp-auth --diagnose` names the symlink and the real path.
 
 #### Step 1: Authenticate each account into its own directory
 
