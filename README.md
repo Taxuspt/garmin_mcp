@@ -577,6 +577,10 @@ directory, selected with the `GARMINTOKENS` environment variable.
 server reads and writes tokens there instead, leaving the default store
 untouched.
 
+garminconnect 0.3.22 rejects token paths through symlinks owned by a non-root
+user. If your token path is a symlink, point `GARMINTOKENS` at the real
+directory instead.
+
 #### Step 1: Authenticate each account into its own directory
 
 ```bash
@@ -667,7 +671,7 @@ Your Garmin Connect credentials are read from environment variables:
 
 File-based secrets are useful in certain environments, such as inside a Docker container. Note that you cannot set both `GARMIN_EMAIL` and `GARMIN_EMAIL_FILE`, similarly you cannot set both `GARMIN_PASSWORD` and `GARMIN_PASSWORD_FILE`.
 
-`add_body_composition` uses the host's time zone internally for FIT encoding. During a host daylight-saving rollback, an instant can map to a repeated wall time; if the encoder would choose the wrong occurrence, the tool rejects the write. Set the server's `TZ=UTC` and retry. A local timestamp without an offset during a rollback is interpreted as the first occurrence in `GARMIN_TZ`; supply an explicit offset to select the intended occurrence.
+`add_body_composition` sends an explicit UTC offset, so the result does not depend on the host's time zone. A local timestamp without an offset during a rollback is interpreted as the first occurrence in `GARMIN_TZ`; supply an explicit offset to select the intended occurrence.
 
 ### Transport
 

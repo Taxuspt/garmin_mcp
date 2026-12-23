@@ -41,8 +41,6 @@ def register_tools(app):
         
         Times without an offset use GARMIN_TZ (IANA name) if set,
         otherwise UTC. Supply an offset or GARMIN_TZ for the user's local time.
-        If the server's DST rollback makes FIT encoding ambiguous, the write
-        is rejected; run the server with TZ=UTC and retry.
 
         Args:
             date: Date (YYYY-MM-DD, recorded at 12:00 in GARMIN_TZ or UTC) or timestamp
