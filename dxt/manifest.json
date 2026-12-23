@@ -208,6 +208,10 @@
       "description": "Get power distribution across training zones for an activity."
     },
     {
+      "name": "get_activity_resampled_stream",
+      "description": "Read time-weighted 5s/30s/60s bins from one original FIT activity."
+    },
+    {
       "name": "get_activity_split_summaries",
       "description": "Get split summaries for an activity"
     },
@@ -594,6 +598,10 @@
     {
       "name": "log_food",
       "description": "Quick-add a food entry with macro values to the nutrition log"
+    },
+    {
+      "name": "preview_cycling_workout",
+      "description": "Build cycling workout JSON without contacting Garmin or writing anything."
     },
     {
       "name": "push_workout_to_device",
