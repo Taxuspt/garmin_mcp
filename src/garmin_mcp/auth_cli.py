@@ -24,7 +24,7 @@ from garmin_mcp.token_utils import (
     get_token_info,
     resolve_token_path,
     read_secret_env,
-    secure_token_dir as _secure_token_dir,
+    save_tokens,
 )
 
 
@@ -88,7 +88,8 @@ def _verify_saved_tokens(token_path: str, is_cn: bool = False) -> tuple[bool, st
         name = garmin.get_full_name() or garmin.display_name or "your Garmin account"
         return True, name
     except Exception as e:
-        return False, str(e).split(":")[0].strip() or e.__class__.__name__
+        # Keep the whole first line: the status (such as "HTTP 429") follows a colon.
+        return False, (str(e).strip().splitlines() or [e.__class__.__name__])[0][:200]
     finally:
         sys.stderr = old_stderr
 
@@ -164,8 +165,7 @@ def authenticate(token_path: str, token_base64_path: str, force_reauth: bool = F
             garmin.client.resume_login(result2, mfa_code)
 
         # Save tokens to directory
-        garmin.client.dump(token_path)
-        _secure_token_dir(token_path)
+        save_tokens(garmin.client, token_path)
         print(f"\n✓ OAuth tokens saved to: {token_path}")
 
         # The directory is the login source. An optional base64 export failure

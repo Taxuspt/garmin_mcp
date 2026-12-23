@@ -661,11 +661,10 @@ def init_api(email, password, tokenstore=None, tokenstore_base64=None, is_cn=Non
                 mfa_code = get_mfa()
                 garmin.resume_login(result2, mfa_code)
             # Save Oauth1 and Oauth2 token files to directory for next login
-            garmin.client.dump(tokenstore)
-            # Restrict the freshly written tokens to owner-only. These are
-            # ~6-month bearer credentials; the default umask would otherwise
-            # leave them world-readable on multi-user hosts.
-            token_utils.secure_token_dir(tokenstore)
+            # and restrict them to owner-only. These are ~6-month bearer
+            # credentials; the default umask would otherwise leave them
+            # world-readable on multi-user hosts.
+            token_utils.save_tokens(garmin.client, tokenstore)
             print(
                 f"Oauth tokens stored in '{tokenstore}' directory for future use. (first method)\n",
                 file=sys.stderr,

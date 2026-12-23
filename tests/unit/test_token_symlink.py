@@ -125,3 +125,29 @@ def test_ordinary_and_root_owned_paths_are_accepted(real_store, monkeypatch):
 
     monkeypatch.setattr(Path, "lstat", root_owned)
     assert token_utils.describe_token_symlink(str(path)) == ""
+
+
+def test_advice_never_recommends_an_unusable_path(tmp_path):
+    root = tmp_path.resolve()
+    (root / "a").symlink_to(root / "b")
+    (root / "b").symlink_to(root / "a")
+    (root / "secret").write_text(TOKENS)
+    (root / "tokens.json").symlink_to(root / "secret")
+
+    for path in (root / "a", root / "tokens.json"):
+        message = token_utils.describe_token_symlink(str(path))
+        assert "a directory without symlinks" in message
+        assert "real path" not in message
+
+
+def test_unreadable_paths_are_reported_without_a_traceback(real_store, no_network, monkeypatch):
+    def denied(self):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "is_symlink", denied)
+    message = token_utils.describe_token_symlink(str(real_store), saving=True)
+    assert "cannot be checked for symlinks: Permission denied" in message
+
+    # An unreadable token file is left for the token load to report.
+    monkeypatch.setattr(Path, "is_symlink", lambda self: denied(self) if self.name.endswith(".json") else False)
+    assert token_utils.describe_token_symlink(str(real_store)) == ""
