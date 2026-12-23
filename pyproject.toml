@@ -16,6 +16,8 @@ dependencies = [
     # MCPServer). Cap until the server is ported to the new API.
     "mcp>=1.28.1,<2",
     "fitparse>=1.2.0",
+    # Windows has no system time zone database for zoneinfo (GARMIN_TZ).
+    "tzdata>=2025.1; sys_platform == 'win32'",
 ]
 
 [project.scripts]
