@@ -221,6 +221,8 @@ async def test_push_workout_to_device_explicit_device(app_with_devices, mock_gar
     assert data["status"] == "success"
     assert data["device_id"] == 3456789012
     assert data["workout_name"] == "Upper Body A"
+    # Garmin only confirms the queueing, not that the watch accepts the workout.
+    assert "a compatible device receives it" in data["message"]
     mock_garmin_client.get_device_last_used.assert_not_called()
     args, kwargs = mock_garmin_client.client.post.call_args
     assert args == ("connectapi", "device-service/devicemessage/messages")
