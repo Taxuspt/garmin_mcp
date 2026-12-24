@@ -250,7 +250,8 @@ class _GarminProxy:
                 raise TimeoutError(
                     f"Garmin request '{name}' did not return within "
                     f"{self._timeout:g}s and was abandoned. This is usually a "
-                    f"transient stall on Garmin's side — please try again. "
+                    f"transient stall on Garmin's side. A read can simply be "
+                    f"tried again; for a change, first check whether it was saved. "
                     f"(Adjust with GARMIN_MCP_CALL_TIMEOUT, or set it to 0 to "
                     f"disable the limit.)"
                 )

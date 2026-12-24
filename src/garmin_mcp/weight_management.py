@@ -5,6 +5,8 @@ import json
 import datetime
 from typing import Any, Dict, List, Optional, Union
 
+from garmin_mcp.write_errors import WriteTracker
+
 # The garmin_client will be set by the main file
 garmin_client = None
 
@@ -215,11 +217,15 @@ def register_tools(app):
             weight: Weight value
             unit_key: Unit of weight ('kg' or 'lbs'; 'lb' is accepted as an alias)
         """
+        tracker = WriteTracker("add_weigh_in", "Error adding weight measurement")
         try:
             unit_key = unit_key.strip().lower()
             if unit_key == "lb":
                 unit_key = "lbs"
-            result = garmin_client.add_weigh_in(weight=weight, unitKey=unit_key)
+            send = garmin_client.add_weigh_in  # waits for the login
+            tracker.sending()
+            result = send(weight=weight, unitKey=unit_key)
+            tracker.committed()
             # Return structured response
             return json.dumps({
                 "status": "success",
@@ -228,7 +234,7 @@ def register_tools(app):
                 "message": "Weight measurement added successfully"
             }, indent=2)
         except Exception as e:
-            return f"Error adding weight measurement: {str(e)}"
+            return tracker.error(e)
 
     @app.tool()
     async def add_weigh_in_with_timestamps(
@@ -250,6 +256,9 @@ def register_tools(app):
                 weigh-in is recorded on)
             gmt_timestamp: GMT timestamp in format YYYY-MM-DDThh:mm:ss
         """
+        tracker = WriteTracker(
+            "add_weigh_in_with_timestamps", "Error adding weight measurement with timestamps"
+        )
         try:
             unit_key = unit_key.strip().lower()
             if unit_key == "lb":
@@ -267,13 +276,16 @@ def register_tools(app):
                     "local timestamp sets the day the weigh-in is recorded on."
                 )
 
-            result = garmin_client.add_weigh_in_with_timestamps(
+            send = garmin_client.add_weigh_in_with_timestamps  # waits for the login
+            tracker.sending()
+            result = send(
                 weight=weight,
                 unitKey=unit_key,
                 dateTimestamp=date_timestamp,
                 # garminconnect derives the GMT timestamp from dateTimestamp when empty
                 gmtTimestamp=gmt_timestamp or ""
             )
+            tracker.committed()
             # Return structured response
             return json.dumps({
                 "status": "success",
@@ -284,6 +296,6 @@ def register_tools(app):
                 "message": "Weight measurement added successfully"
             }, indent=2)
         except Exception as e:
-            return f"Error adding weight measurement with timestamps: {str(e)}"
+            return tracker.error(e)
 
     return app
