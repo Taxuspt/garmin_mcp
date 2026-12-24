@@ -6,7 +6,7 @@ import math
 import datetime
 from typing import Any, Dict, List, Optional, Union
 
-from garmin_mcp.local_time import resolve_local_time, to_host_naive
+from garmin_mcp.local_time import resolve_local_time
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -41,8 +41,6 @@ def register_tools(app):
         
         Times without an offset use GARMIN_TZ (IANA name) if set,
         otherwise UTC. Supply an offset or GARMIN_TZ for the user's local time.
-        If the server's DST rollback makes FIT encoding ambiguous, the write
-        is rejected; run the server with TZ=UTC and retry.
 
         Args:
             date: Date (YYYY-MM-DD, recorded at 12:00 in GARMIN_TZ or UTC) or timestamp
@@ -74,9 +72,10 @@ def register_tools(app):
                         f"{field} must be a finite value in kg (not grams), "
                         "at least 0 and below 655.35 for FIT encoding"
                     )
-            # garminconnect reads the timestamp in the host's zone, so pass the
-            # intended instant as host-local time.
-            measured_at = to_host_naive(resolve_local_time(date))
+            # Send an explicit UTC offset: garminconnect (>= 0.3.17) keeps an
+            # aware timestamp as-is, while a naive one would be read in the
+            # Garmin profile's zone and could be ambiguous across a DST change.
+            measured_at = resolve_local_time(date)
             result = garmin_client.add_body_composition(
                 measured_at.isoformat(timespec="seconds"),
                 weight=weight,

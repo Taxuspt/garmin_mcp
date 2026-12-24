@@ -1,15 +1,13 @@
 """Interpret the user's local times for Garmin writes.
 
-garminconnect turns naive timestamps into instants using the server host's
-time zone. In Docker or a remote HTTP deployment the host usually runs in UTC
-while the user doesn't, so a date-only weigh-in can land on the previous day.
-GARMIN_TZ (an IANA name such as "America/Los_Angeles") says which zone the
+Write tools hand garminconnect timestamps with an explicit UTC offset, so the
+instant never depends on the server host's zone (in Docker or a remote HTTP
+deployment the host usually runs in UTC while the user doesn't). GARMIN_TZ (an IANA name such as "America/Los_Angeles") says which zone the
 user's local times are in; without it, write timestamps default to UTC.
 """
 
 import datetime
 import os
-import time
 from typing import Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -61,25 +59,6 @@ def resolve_local_time(value: Optional[str]) -> datetime.datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=tz)
     return dt
-
-
-def to_host_naive(dt: datetime.datetime) -> datetime.datetime:
-    """The same instant as naive host-local time.
-
-    garminconnect's FIT encoders read naive datetimes with time.mktime (the
-    host's zone) and drop any tzinfo, so hand them host-local wall-clock time.
-    """
-    host_time = dt.astimezone().replace(tzinfo=None, microsecond=0)
-    # The library reparses the ISO string, which loses datetime.fold. During
-    # a host DST rollback, mktime may choose the other occurrence of the same
-    # wall time. Refuse the write if it would encode a different instant.
-    reparsed = datetime.datetime.fromisoformat(host_time.isoformat(timespec="seconds"))
-    if time.mktime(reparsed.timetuple()) != dt.replace(microsecond=0).timestamp():
-        raise ValueError(
-            "Cannot encode this timestamp unambiguously in the server's time zone; "
-            "run the server with TZ=UTC and retry"
-        )
-    return host_time
 
 
 def format_epoch_ms(epoch_ms: float) -> str:

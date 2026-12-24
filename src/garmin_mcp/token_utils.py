@@ -52,6 +52,68 @@ def resolve_token_path(path: str) -> str:
     return os.path.expanduser(expanded)
 
 
+def describe_token_symlink(token_path: str, saving: bool = False) -> str:
+    """Explain which symlink stops garminconnect from using a token path.
+
+    garminconnect 0.3.22 refuses a token path that is, or passes through, a
+    symlink not owned by root, so a planted link cannot redirect tokens. It
+    also refuses to read a token file that is itself a symlink. Saving replaces
+    such a file, so with ``saving`` only the first case counts.
+
+    Returns "" when no symlink is in the way.
+    """
+    path = Path(resolve_token_path(token_path))
+    for link in (path, *path.parents):
+        try:
+            refused = link.is_symlink() and not (
+                os.name == "posix" and link.lstat().st_uid == 0
+            )
+        except OSError as exc:
+            return f"Token path '{path}' cannot be checked for symlinks: {exc.strerror or exc}."
+        if refused:
+            real = os.path.realpath(path)
+            # A link loop has no real path, and garminconnect treats a path
+            # without a .json suffix as a directory.
+            usable = not os.path.islink(real) and (
+                os.path.isdir(real)
+                or not os.path.exists(real)
+                or real.lower().endswith(".json")
+            )
+            target = f"the real path instead: '{real}'" if usable else "a directory without symlinks"
+            return (
+                f"Token path '{path}' goes through the symlink '{link}', which "
+                f"garminconnect refuses to use. Set GARMINTOKENS (or --token-path) to {target}."
+            )
+    try:
+        token_file = path if path.is_file() else path / TOKEN_FILE_NAME
+        file_is_link = token_file.is_symlink()
+    except OSError:
+        return ""  # Unreadable, not symlinked; loading it reports the real error.
+    if not saving and hasattr(os, "O_NOFOLLOW") and file_is_link:
+        return (
+            f"Token file '{token_file}' is a symlink, which garminconnect refuses to "
+            "read. Replace it with a regular file, or run garmin-mcp-auth "
+            "--force-reauth to save new tokens there."
+        )
+    return ""
+
+
+def save_tokens(client, token_path: str) -> None:
+    """Save a logged-in garminconnect client's tokens with owner-only permissions.
+
+    When Garmin's token exchange fails, garminconnect falls back to a web
+    session cookie that it cannot save: dump() would then write empty tokens
+    over any good ones already there. Refuse that instead.
+    """
+    if not client.di_token:
+        raise GarminConnectConnectionError(
+            "Garmin accepted the login but did not issue tokens that can be saved. "
+            f"Nothing was written to '{token_path}'. Wait a few minutes and try again."
+        )
+    client.dump(token_path)
+    secure_token_dir(token_path)
+
+
 def secure_token_dir(path: str) -> None:
     """Set owner-only permissions on a token directory and the files inside it.
 
@@ -127,6 +189,10 @@ def validate_tokens(token_path: str = None, is_cn: bool = False) -> Tuple[bool, 
     # Check if tokens exist
     if not token_exists(token_path):
         return False, f"Token directory not found: {token_path}"
+
+    symlink_problem = describe_token_symlink(token_path)
+    if symlink_problem:
+        return False, symlink_problem
 
     # Suppress stderr during validation to avoid confusing library error messages
     old_stderr = sys.stderr
@@ -361,6 +427,9 @@ def describe_token_failure(token_path: str, error: BaseException) -> str:
             f"Garmin rate-limited the login (429) while loading tokens from {where}. "
             "Wait a few minutes and retry."
         )
+    symlink_problem = describe_token_symlink(info["path"])
+    if symlink_problem:
+        return symlink_problem
     if not info["exists"]:
         return (
             f"No token directory at {where}. Run garmin-mcp-auth; it saves tokens "
