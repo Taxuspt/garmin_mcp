@@ -307,7 +307,7 @@ Check logs at:
 ## Key Dependencies
 
 - `garminconnect==0.3.22` - Garmin Connect API wrapper
-- `mcp>=1.28.1,<2` - Model Context Protocol SDK
+- `mcp>=1.30.0,<2` - Model Context Protocol SDK
 - `fitparse>=1.2.0` - FIT file parsing for activity analysis
 - `python-dotenv==1.2.2` - Environment variable management
 - `requests==2.33.0` - HTTP client
