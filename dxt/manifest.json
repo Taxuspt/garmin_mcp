@@ -112,6 +112,10 @@
       "description": "Create a strength workout and upload it to Garmin Connect."
     },
     {
+      "name": "create_swim_workout",
+      "description": "Create a pool workout using typed SwimmingWorkout validation."
+    },
+    {
       "name": "create_walk_run_workout",
       "description": "Create a walk/run interval workout and upload it to Garmin Connect."
     },
@@ -202,6 +206,10 @@
     {
       "name": "get_activity_power_in_timezones",
       "description": "Get power distribution across training zones for an activity."
+    },
+    {
+      "name": "get_activity_resampled_stream",
+      "description": "Read time-weighted 5s/30s/60s bins from one original FIT activity."
     },
     {
       "name": "get_activity_split_summaries",
@@ -596,6 +604,10 @@
       "description": "Quick-add a food entry with macro values to the nutrition log"
     },
     {
+      "name": "preview_cycling_workout",
+      "description": "Build cycling workout JSON without contacting Garmin or writing anything."
+    },
+    {
       "name": "push_workout_to_device",
       "description": "Send a workout from the workout library to a Garmin device"
     },
@@ -702,6 +714,10 @@
     {
       "name": "upsert_and_log",
       "description": "Find-or-create a custom food then log it in one step"
+    },
+    {
+      "name": "validate_workout_structure",
+      "description": "Lint a stored workout without modifying it. Returns JSON issues and step totals."
     }
   ],
   "compatibility": {
