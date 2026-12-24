@@ -1083,6 +1083,8 @@ def register_tools(app):
 
         IMPORTANT: Sport type IDs for workouts (different from activity API!):
         - 1 = running, 2 = cycling, 5 = strength_training, 6 = cardio_training, 12 = walking
+        Some watches do not accept walking workouts (reported on a Forerunner 265S). Nothing
+        fails, but the workout never appears on the watch; use running with no target instead.
 
         IMPORTANT: End condition IDs and keys must match Garmin's canonical mapping.
         Garmin treats conditionTypeId as authoritative, so mismatches such as
@@ -1178,6 +1180,8 @@ def register_tools(app):
 
         Creates multiple new workouts in Garmin Connect. Each item in the list
         uses the same structure as upload_workout.
+        Some watches do not accept walking workouts; see the sport type IDs in
+        upload_workout.
 
         IMPORTANT: Step types must use Garmin's DTO format:
         - Use "ExecutableStepDTO" for regular steps (warmup, interval, cooldown, recovery)

@@ -369,6 +369,10 @@ def register_tools(app):
         not appear on the watch immediately. Scheduling a workout does not
         need this: scheduled workouts reach the watch's calendar on their own.
 
+        Success means Garmin queued the workout, not that the watch accepted it.
+        A watch that does not support the workout's sport (walking, on some
+        models) never shows it, and no error is reported.
+
         Each call queues another copy, so do not push the same workout twice.
 
         Args:
@@ -415,7 +419,7 @@ def register_tools(app):
                     "device_id": device_id,
                     "message": (
                         f"Queued workout {workout_id} for device {device_id}; "
-                        "it arrives on the device at its next sync"
+                        "a compatible device receives it at its next sync"
                     ),
                 }, indent=2)
             return json.dumps({
