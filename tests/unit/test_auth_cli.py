@@ -15,9 +15,9 @@ from garmin_mcp.auth_cli import (
     authenticate,
     verify_tokens,
     main,
-    _secure_token_dir,
     _verify_saved_tokens,
 )
+from garmin_mcp.token_utils import secure_token_dir as _secure_token_dir
 
 
 class TestGetMfa:
