@@ -1,20 +1,16 @@
 """
 ECG recordings from the Garmin ECG App for Garmin Connect MCP Server
 
-The ECG service is not on connectapi.<domain> but on ghs.<domain>
-(``/ghs/ecg/v1/ecg``), the host the Garmin Connect web app calls.
-garminconnect 0.3.2 has no ECG methods and its ``connectapi()`` always
-prefixes the connectapi host, so the request is sent here with the
-library's own authenticated session and headers.
-
-Verified against a live account (2026-10): ``/daily?firstDay&lastDay``
-returns every recording in the range unpaged; ``/{detailId}`` returns the
-summary plus the 128 Hz Lead I waveform.
+The ECG service lives on ghs.<domain> (``/ghs/ecg/v1/ecg``), not on
+connectapi.<domain>. garminconnect covers it with ``get_ecg_daily()`` and
+``get_ecg()``, including token refresh and the retry after a 401.
 """
 import datetime
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
+
+from garminconnect import GarminConnectNotFoundError
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -22,7 +18,10 @@ garmin_client = None
 _ECG_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 _WINDOW_DAYS = 92
 _MAX_LIMIT = 200
-_REQUEST_TIMEOUT = 30
+_NOT_FOUND_MESSAGE = (
+    "Garmin ECG service returned 404: the recording does not exist, or the "
+    "account has no ECG feature (ECG App on a supported watch)"
+)
 
 
 def configure(client):
@@ -36,42 +35,6 @@ def _validate_date(value: str, field: str) -> str:
         return datetime.date.fromisoformat(value).isoformat()
     except (TypeError, ValueError):
         raise ValueError(f"{field} must be a date in YYYY-MM-DD format, got {value!r}")
-
-
-def _ecg_base_url(client) -> str:
-    domain = getattr(client, "domain", None) or "garmin.com"
-    return f"https://ghs.{domain}/ghs/ecg/v1/ecg"
-
-
-def _ghs_get(path: str, params: Optional[Dict[str, Any]] = None) -> Any:
-    """GET a path below the ECG service with the library's auth headers."""
-    client = garmin_client.client
-    if client.is_authenticated and client._token_expires_soon():
-        client._refresh_session()
-    url = f"{_ecg_base_url(client)}/{path.lstrip('/')}"
-    session = client._fresh_api_session()
-
-    response = session.get(
-        url, headers=client.get_api_headers(), params=params, timeout=_REQUEST_TIMEOUT
-    )
-    if response.status_code == 401:
-        client._refresh_session()
-        response = session.get(
-            url, headers=client.get_api_headers(), params=params, timeout=_REQUEST_TIMEOUT
-        )
-
-    if response.status_code == 404:
-        raise LookupError(
-            "Garmin ECG service returned 404: the recording does not exist, or the "
-            "account has no ECG feature (ECG App on a supported watch)"
-        )
-    if response.status_code == 429:
-        raise RuntimeError("Garmin rate limit hit; wait a few minutes before retrying")
-    if response.status_code >= 400:
-        raise RuntimeError(f"Garmin ECG service returned HTTP {response.status_code}")
-    if response.status_code == 204 or not response.content:
-        return None
-    return response.json()
 
 
 def _curate_summary(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -130,9 +93,8 @@ def register_tools(app):
             last_day = datetime.date.fromisoformat(end)
             while window_start <= last_day:
                 window_end = min(window_start + datetime.timedelta(days=_WINDOW_DAYS - 1), last_day)
-                data = _ghs_get(
-                    "daily",
-                    {"firstDay": window_start.isoformat(), "lastDay": window_end.isoformat()},
+                data = garmin_client.get_ecg_daily(
+                    window_start.isoformat(), window_end.isoformat()
                 ) or {}
                 for item in data.get("content") or []:
                     if isinstance(item, dict) and item.get("detailId"):
@@ -158,6 +120,8 @@ def register_tools(app):
                 result["truncated"] = True
                 result["note"] = "Only the newest recordings are listed; raise limit or narrow the date range."
             return json.dumps(result, indent=2)
+        except GarminConnectNotFoundError:
+            return f"Error retrieving ECG recordings: {_NOT_FOUND_MESSAGE}"
         except Exception as e:
             return f"Error retrieving ECG recordings: {str(e)}"
 
@@ -180,7 +144,7 @@ def register_tools(app):
             if not isinstance(ecg_id, str) or not _ECG_ID_RE.fullmatch(ecg_id):
                 return "Error: ecg_id must be an alphanumeric identifier from get_ecg_recordings"
 
-            data = _ghs_get(ecg_id)
+            data = garmin_client.get_ecg(ecg_id)
             if not data:
                 return f"No ECG recording found with id {ecg_id}"
 
@@ -206,6 +170,8 @@ def register_tools(app):
                     round(s, 4) if isinstance(s, float) else s for s in samples
                 ]
             return json.dumps(result, indent=2)
+        except GarminConnectNotFoundError:
+            return f"Error retrieving ECG recording: {_NOT_FOUND_MESSAGE}"
         except Exception as e:
             return f"Error retrieving ECG recording: {str(e)}"
 

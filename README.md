@@ -86,11 +86,9 @@ raw message view; the resampling tool does not replace it.
 classification such as `SINUS_NORMAL` or `AFIB`, average heart rate, RMSSD HRV,
 symptoms, device), and `get_ecg_recording` returns one recording's parameters
 (lead type, sample rate, duration) with the 128 Hz waveform in mV on request
-(`include_samples=true`, 3840 values for a 30 s recording). The ECG service
-lives on `ghs.garmin.com`, which garminconnect 0.3.2 has no methods for, so the
-tools call it with the library's authenticated session. Accounts without the
-ECG feature get a 404 error. The classification is the device's own result,
-not a medical diagnosis.
+(`include_samples=true`, 3840 values for a 30 s recording). Accounts
+without the ECG feature get a 404 error. The classification is the device's own
+result, not a medical diagnosis.
 
 ### Gear Notes
 

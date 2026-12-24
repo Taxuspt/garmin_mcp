@@ -5,9 +5,14 @@ Response shapes mirror what ghs.garmin.com/ghs/ecg/v1/ecg returned for a
 live account with ECG App recordings; ids and values are made up.
 """
 import json
-from unittest.mock import Mock
+from unittest.mock import call, create_autospec
 
 import pytest
+from garminconnect import (
+    Garmin,
+    GarminConnectConnectionError,
+    GarminConnectNotFoundError,
+)
 from mcp.server.fastmcp import FastMCP
 
 from garmin_mcp import ecg
@@ -49,30 +54,19 @@ MOCK_ECG_DETAIL = {
 }
 
 
-def _response(status=200, payload=None):
-    resp = Mock()
-    resp.status_code = status
-    resp.content = b"" if payload is None else json.dumps(payload).encode()
-    resp.json.return_value = payload
-    return resp
+@pytest.fixture
+def ecg_client():
+    """Garmin client bound to the library's real method names and signatures.
+
+    A bare Mock would accept calls to methods the installed garminconnect
+    does not have.
+    """
+    return create_autospec(Garmin, instance=True)
 
 
 @pytest.fixture
-def ecg_client(mock_garmin_client):
-    inner = Mock()
-    inner.domain = "garmin.com"
-    inner.is_authenticated = True
-    inner._token_expires_soon.return_value = False
-    inner.get_api_headers.return_value = {"Authorization": "Bearer x"}
-    inner.session = Mock()
-    inner._fresh_api_session.return_value = inner.session
-    mock_garmin_client.client = inner
-    return inner
-
-
-@pytest.fixture
-def app_with_ecg(mock_garmin_client, ecg_client):
-    ecg.configure(mock_garmin_client)
+def app_with_ecg(ecg_client):
+    ecg.configure(ecg_client)
     app = FastMCP("Test ECG")
     return ecg.register_tools(app)
 
@@ -83,26 +77,21 @@ def _text(result):
 
 
 @pytest.mark.asyncio
-async def test_get_ecg_recordings_curates_and_targets_ghs(app_with_ecg, ecg_client):
-    ecg_client.session.get.return_value = _response(
-        payload={
-            "content": [
-                _summary("b2", "2026-10-28T07:29:50.0", "INCONCLUSIVE_HR_UNDER_50", 49.0, 1793168990000),
-                _summary("a1", "2026-10-31T07:26:03.0", "AFIB", 99.0, 1793427963000),
-            ],
-            "transformErrors": [],
-        }
-    )
+async def test_get_ecg_recordings_curates(app_with_ecg, ecg_client):
+    ecg_client.get_ecg_daily.return_value = {
+        "content": [
+            _summary("b2", "2026-10-28T07:29:50.0", "INCONCLUSIVE_HR_UNDER_50", 49.0, 1793168990000),
+            _summary("a1", "2026-10-31T07:26:03.0", "AFIB", 99.0, 1793427963000),
+        ],
+        "transformErrors": [],
+    }
 
     text = _text(await app_with_ecg.call_tool(
         "get_ecg_recordings", {"start_date": "2026-10-01", "end_date": "2026-10-31"}
     ))
     data = json.loads(text)
 
-    url = ecg_client.session.get.call_args.args[0]
-    params = ecg_client.session.get.call_args.kwargs["params"]
-    assert url == "https://ghs.garmin.com/ghs/ecg/v1/ecg/daily"
-    assert params == {"firstDay": "2026-10-01", "lastDay": "2026-10-31"}
+    ecg_client.get_ecg_daily.assert_called_once_with("2026-10-01", "2026-10-31")
     assert data["count"] == 2
     first = data["recordings"][0]  # sorted newest first
     assert first["ecg_id"] == "a1"
@@ -120,16 +109,15 @@ async def test_get_ecg_recordings_splits_long_ranges_and_truncates(app_with_ecg,
         _summary("o0", "2026-03-01T07:00:00.0", start_ms=1772000000000),
         _summary("n0", "2026-06-01T07:00:00.0", start_ms=1780000000000),
     ]}
-    ecg_client.session.get.side_effect = [_response(payload=older), _response(payload=newer)]
+    ecg_client.get_ecg_daily.side_effect = [older, newer]
 
     data = json.loads(_text(await app_with_ecg.call_tool(
         "get_ecg_recordings", {"start_date": "2026-03-01", "end_date": "2026-06-30", "limit": 3}
     )))
 
-    windows = [c.kwargs["params"] for c in ecg_client.session.get.call_args_list]
-    assert windows == [
-        {"firstDay": "2026-03-01", "lastDay": "2026-05-31"},
-        {"firstDay": "2026-06-01", "lastDay": "2026-06-30"},
+    assert ecg_client.get_ecg_daily.call_args_list == [
+        call("2026-03-01", "2026-05-31"),
+        call("2026-06-01", "2026-06-30"),
     ]
     assert data["total_in_range"] == 4
     assert [r["ecg_id"] for r in data["recordings"]] == ["n0", "o2", "o1"]
@@ -138,7 +126,7 @@ async def test_get_ecg_recordings_splits_long_ranges_and_truncates(app_with_ecg,
 
 @pytest.mark.asyncio
 async def test_get_ecg_recordings_empty(app_with_ecg, ecg_client):
-    ecg_client.session.get.return_value = _response(payload={"content": [], "transformErrors": []})
+    ecg_client.get_ecg_daily.return_value = {"content": [], "transformErrors": []}
     text = _text(await app_with_ecg.call_tool(
         "get_ecg_recordings", {"start_date": "2026-10-01", "end_date": "2026-10-02"}
     ))
@@ -153,25 +141,12 @@ async def test_get_ecg_recordings_rejects_bad_dates(app_with_ecg, ecg_client):
     assert text.startswith("Error")
     text = _text(await app_with_ecg.call_tool("get_ecg_recordings", {"start_date": "10/05/2026"}))
     assert "YYYY-MM-DD" in text
-    ecg_client.session.get.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_get_ecg_recordings_retries_once_on_401(app_with_ecg, ecg_client):
-    ecg_client.session.get.side_effect = [
-        _response(status=401),
-        _response(payload={"content": [_summary("a1", "2026-10-31T07:26:03.0")]}),
-    ]
-    data = json.loads(_text(await app_with_ecg.call_tool(
-        "get_ecg_recordings", {"start_date": "2026-10-31", "end_date": "2026-10-31"}
-    )))
-    ecg_client._refresh_session.assert_called_once()
-    assert data["count"] == 1
+    ecg_client.get_ecg_daily.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_get_ecg_recordings_404_explains_missing_feature(app_with_ecg, ecg_client):
-    ecg_client.session.get.return_value = _response(status=404)
+    ecg_client.get_ecg_daily.side_effect = GarminConnectNotFoundError("API Error 404")
     text = _text(await app_with_ecg.call_tool(
         "get_ecg_recordings", {"start_date": "2026-10-01", "end_date": "2026-10-31"}
     ))
@@ -181,14 +156,13 @@ async def test_get_ecg_recordings_404_explains_missing_feature(app_with_ecg, ecg
 
 @pytest.mark.asyncio
 async def test_get_ecg_recording_without_samples(app_with_ecg, ecg_client):
-    ecg_client.session.get.return_value = _response(payload=MOCK_ECG_DETAIL)
+    ecg_client.get_ecg.return_value = MOCK_ECG_DETAIL
 
     data = json.loads(_text(await app_with_ecg.call_tool(
         "get_ecg_recording", {"ecg_id": "00000000-0000-4000-8000-000000000001"}
     )))
 
-    url = ecg_client.session.get.call_args.args[0]
-    assert url == "https://ghs.garmin.com/ghs/ecg/v1/ecg/00000000-0000-4000-8000-000000000001"
+    ecg_client.get_ecg.assert_called_once_with("00000000-0000-4000-8000-000000000001")
     assert data["rhythm_classification"] == "AFIB"
     assert data["reading"] == {
         "lead_type": "Lead I",
@@ -203,7 +177,7 @@ async def test_get_ecg_recording_without_samples(app_with_ecg, ecg_client):
 
 @pytest.mark.asyncio
 async def test_get_ecg_recording_with_samples(app_with_ecg, ecg_client):
-    ecg_client.session.get.return_value = _response(payload=MOCK_ECG_DETAIL)
+    ecg_client.get_ecg.return_value = MOCK_ECG_DETAIL
     data = json.loads(_text(await app_with_ecg.call_tool(
         "get_ecg_recording", {"ecg_id": "abc-123", "include_samples": True}
     )))
@@ -214,12 +188,20 @@ async def test_get_ecg_recording_with_samples(app_with_ecg, ecg_client):
 async def test_get_ecg_recording_rejects_path_like_id(app_with_ecg, ecg_client):
     text = _text(await app_with_ecg.call_tool("get_ecg_recording", {"ecg_id": "../list"}))
     assert text.startswith("Error")
-    ecg_client.session.get.assert_not_called()
+    ecg_client.get_ecg.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_ecg_recording_404_is_explained(app_with_ecg, ecg_client):
+    ecg_client.get_ecg.side_effect = GarminConnectNotFoundError("API Error 404")
+    text = _text(await app_with_ecg.call_tool("get_ecg_recording", {"ecg_id": "abc"}))
+    assert text.startswith("Error retrieving ECG recording:")
+    assert "recording does not exist" in text
 
 
 @pytest.mark.asyncio
 async def test_get_ecg_recording_server_error(app_with_ecg, ecg_client):
-    ecg_client.session.get.return_value = _response(status=500)
+    ecg_client.get_ecg.side_effect = GarminConnectConnectionError("API Error 500")
     text = _text(await app_with_ecg.call_tool("get_ecg_recording", {"ecg_id": "abc"}))
     assert text.startswith("Error retrieving ECG recording")
     assert "500" in text
