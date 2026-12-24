@@ -73,13 +73,16 @@ _ACTIVITY_TYPE_IDS = {
 }
 
 
-# Garmin Connect course visibility values (course-service `rulePK`).
+# Garmin Connect course visibility values (course-service `rulePK`) that
+# set_course_privacy may write. rulePK 4 ("group") is deliberately not
+# settable: a course's userGroupPk may be null, and what Garmin does with
+# group visibility in that case is untested. It stays in the names map so a
+# course that is already group-visible is reported accurately.
 _COURSE_PRIVACY_RULES = {
     "public": 1,
     "private": 2,
-    "group": 4,
 }
-_COURSE_PRIVACY_NAMES = {value: key for key, value in _COURSE_PRIVACY_RULES.items()}
+_COURSE_PRIVACY_NAMES = {1: "public", 2: "private", 4: "group"}
 
 
 def _build_course_payload(
@@ -513,24 +516,33 @@ def register_tools(app):
             return f"Error deleting course: {str(e)}"
 
     @app.tool()
-    async def set_course_privacy(course_id: int, visibility: str) -> str:
+    async def set_course_privacy(
+        course_id: int, visibility: str, confirm: bool = False
+    ) -> str:
         """Set a Garmin Connect course's visibility (public or private).
 
         Garmin stores course visibility as `rulePK` on the course record
-        (1 = public, 2 = private, 4 = group). This reads the full course,
-        changes only that field, and writes it back, so the track and any
-        course points (e.g. aid stations) are preserved.
+        (1 = public, 2 = private). This reads the full course, changes only
+        that field, and writes it back, so the track and any course points
+        (e.g. aid stations) are preserved.
+
+        Making a course public can reveal where someone lives, so changing
+        to "public" requires confirm=true: call once with confirm=false
+        (the default) to preview, then again with confirm=true to apply.
+        Changing to "private" needs no confirmation.
 
         Args:
             course_id: ID of the course (from get_courses).
-            visibility: "public" or "private" ("group" also accepted).
+            visibility: "public" or "private".
+            confirm: Must be true to make the course public. Default false
+                returns a preview for "public".
         """
         try:
             rule_pk = _COURSE_PRIVACY_RULES.get(visibility.strip().lower())
             if rule_pk is None:
                 return (
                     f"Error: unknown visibility '{visibility}'. "
-                    "Supported: public, private, group."
+                    "Supported: public, private."
                 )
 
             data = garmin_client.client.connectapi(f"/course-service/course/{course_id}")
@@ -548,6 +560,23 @@ def register_tools(app):
                         "visibility": before,
                         "rule_pk": before_pk,
                         "message": f"Course {course_id} is already {before}; nothing changed.",
+                    },
+                    indent=2,
+                )
+
+            if rule_pk == _COURSE_PRIVACY_RULES["public"] and not confirm:
+                return json.dumps(
+                    {
+                        "status": "needs_confirmation",
+                        "course_id": course_id,
+                        "name": data.get("courseName"),
+                        "visibility_before": before,
+                        "visibility_requested": "public",
+                        "message": (
+                            "Making this course public lets anyone see its "
+                            "track, which can reveal where someone lives. "
+                            "Call again with confirm=true to proceed."
+                        ),
                     },
                     indent=2,
                 )
