@@ -792,6 +792,11 @@ def register_tools(app):
     ) -> str:
         """Create a steady Z2 walking workout and upload it to Garmin Connect.
 
+        Some watches do not accept walking workouts (reported on a Forerunner
+        265S): uploading, scheduling and pushing all succeed, but the workout
+        never appears on the watch. If it has to reach a watch that may not
+        support them, build the walk as a running workout with no target.
+
         Args:
             name: Workout name
                 Max 256 characters: Garmin SILENTLY TRUNCATES longer names.

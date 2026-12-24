@@ -3098,6 +3098,7 @@ def register_tools(app):
             season_bests: Dict[str, Any] = {}
             processed = 0
             errors = 0
+            last_error: Optional[Exception] = None
 
             for activity in cycling_activities:
                 act_id = activity.get("activityId")
@@ -3111,7 +3112,7 @@ def register_tools(app):
                         dl_fmt=Garmin.ActivityDownloadFormat.ORIGINAL,
                     )
                     if not fit_bytes:
-                        continue
+                        raise ValueError(f"No FIT data returned for activity {act_id}")
 
                     raw = bytes(fit_bytes)
                     extracted = _extract_fit_bytes(raw)
@@ -3134,12 +3135,18 @@ def register_tools(app):
                                 }
                     processed += 1
 
-                except Exception:
+                except Exception as e:
                     errors += 1
+                    last_error = e
                     continue
 
             if not season_bests:
-                return f"No power data found across {processed} activities."
+                if last_error and not processed:
+                    raise last_error
+                message = f"No power data found across {processed} activities."
+                if errors:
+                    message += f" {errors} more could not be read. Last error: {last_error}"
+                return message
 
             # Order by duration
             ordered = {label: season_bests[label] for label in _PDC_LABELS if label in season_bests}

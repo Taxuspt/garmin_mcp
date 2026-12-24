@@ -108,6 +108,7 @@ NOT_ADDRESSES = {
     ("set_fit_download_dir", "path"),
     ("set_heart_rate_zones", "calculation_method"),
     ("set_heart_rate_zones", "sport"),
+    ("set_power_zones", "sport"),
     ("update_custom_food", "brand_name"),
     ("update_custom_food", "food_name"),
     ("update_custom_food", "serving_unit"),

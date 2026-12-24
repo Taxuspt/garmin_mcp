@@ -12,6 +12,7 @@ import pytest
 from unittest.mock import Mock, patch, MagicMock
 from fitparse.profile import MESSAGE_TYPES
 from fitparse.records import DataMessage, FieldData
+from garminconnect import GarminConnectConnectionError
 from mcp.server.fastmcp import FastMCP
 
 from garmin_mcp import activity_analysis
@@ -1972,6 +1973,71 @@ async def test_power_duration_curve_running_excludes_other_parent_ids(
 
     assert "No running activities found" in result[0][0].text
     mock_garmin_client.download_activity.assert_not_called()
+
+
+def _recent_rides(count):
+    return [
+        {"activityId": i, "activityType": {"typeKey": "road_biking", "parentTypeId": 2}}
+        for i in range(1, count + 1)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "download,reason",
+    [
+        (GarminConnectConnectionError("Download error: API Error 429"), "API Error 429"),
+        (b"", "No FIT data returned"),
+    ],
+)
+async def test_power_duration_curve_reports_error_when_no_file_can_be_read(
+    app_with_activity_analysis, mock_garmin_client, download, reason
+):
+    """Failed or empty downloads are not reported as rides without power data."""
+    mock_garmin_client.get_activities.return_value = _recent_rides(3)
+    mock_garmin_client.download_activity.side_effect = [download] * 3
+
+    result = await app_with_activity_analysis.call_tool("get_power_duration_curve", {})
+
+    text = result[0][0].text
+    assert text.startswith("Error computing power duration curve")
+    assert reason in text
+
+
+@pytest.mark.asyncio
+async def test_power_duration_curve_mentions_unread_files_when_the_rest_lack_power(
+    app_with_activity_analysis, mock_garmin_client
+):
+    """A ride without power plus a failed download is only a partial answer."""
+    mock_garmin_client.get_activities.return_value = _recent_rides(2)
+    mock_garmin_client.download_activity.side_effect = [
+        b"ride", GarminConnectConnectionError("Download error: API Error 500")
+    ]
+
+    with patch("garmin_mcp.activity_analysis.fitparse") as mock_fp:
+        mock_fp.FitFile.side_effect = lambda _: _mock_power_fitfile(None)
+        result = await app_with_activity_analysis.call_tool("get_power_duration_curve", {})
+
+    text = result[0][0].text
+    assert text.startswith("No power data found across 1 activities.")
+    assert "1 more could not be read" in text
+    assert "API Error 500" in text
+
+
+@pytest.mark.asyncio
+async def test_power_duration_curve_counts_empty_downloads_as_skipped(
+    app_with_activity_analysis, mock_garmin_client
+):
+    mock_garmin_client.get_activities.return_value = _recent_rides(2)
+    mock_garmin_client.download_activity.side_effect = [b"ride", b""]
+
+    with patch("garmin_mcp.activity_analysis.fitparse") as mock_fp:
+        mock_fp.FitFile.side_effect = lambda _: _mock_power_fitfile(250)
+        result = await app_with_activity_analysis.call_tool("get_power_duration_curve", {})
+
+    data = json.loads(result[0][0].text)
+    assert data["activities_analyzed"] == 1
+    assert data["activities_skipped"] == 1
 
 
 # ---------------------------------------------------------------------------
