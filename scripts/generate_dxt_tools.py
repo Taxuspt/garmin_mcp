@@ -20,6 +20,7 @@ from garmin_mcp import (
     calendar_events,
     challenges,
     courses,
+    jet_lag,
     data_management,
     devices,
     ecg,
@@ -52,6 +53,7 @@ MODULES = [
     nutrition,
     workout_builders,
     courses,
+    jet_lag,
     activity_analysis,
     calendar_events,
 ]
