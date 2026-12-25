@@ -7,6 +7,7 @@ from datetime import date
 from typing import Annotated, Any, Dict, List, Literal, Optional
 from zoneinfo import ZoneInfo
 
+from garminconnect import GarminConnectTooManyRequestsError
 from pydantic import Field
 
 from garmin_mcp.write_errors import WriteTracker
@@ -285,22 +286,35 @@ def _fetch_note(note_id: int) -> Dict[str, Any]:
     return note
 
 
-def _read_note(item: Dict[str, Any]) -> Dict[str, Any]:
-    """Return the curated note behind a calendar feed item.
+def _read_notes(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return the curated notes behind calendar feed items.
 
-    The feed has the ID, date and title but not the text. When the note itself
-    cannot be read, report those, so one note does not hide the others.
+    The feed has the ID, date and title but not the text. When a note itself
+    cannot be read, report those, so one note does not hide the others. Once
+    Garmin answers 429, the remaining notes are not requested.
     """
-    try:
-        return _curate_note(_fetch_note(item["id"]))
-    except Exception as e:
-        return {
-            "note_id": item["id"],
-            "date": item.get("date"),
-            "title": item.get("title"),
-            "text": None,
-            "error": f"Could not read the note text: {e}",
-        }
+    notes = []
+    rate_limit = None
+    for item in items:
+        error = rate_limit
+        if error is None:
+            try:
+                notes.append(_curate_note(_fetch_note(item["id"])))
+                continue
+            except GarminConnectTooManyRequestsError as e:
+                error = rate_limit = e
+            except Exception as e:
+                error = e
+        notes.append(
+            {
+                "note_id": item["id"],
+                "date": item.get("date"),
+                "title": item.get("title"),
+                "text": None,
+                "error": f"Could not read the note text: {error}",
+            }
+        )
+    return notes
 
 
 def _curate_note(note: Dict[str, Any]) -> Dict[str, Any]:
@@ -581,9 +595,7 @@ def register_tools(app):
                         continue
                     if start_date <= (item.get("date") or "") <= end_date:
                         items[item["id"]] = item
-            notes = [
-                _read_note(item) for item in sorted(items.values(), key=lambda i: i["date"])
-            ]
+            notes = _read_notes(sorted(items.values(), key=lambda i: i["date"]))
             return json.dumps(
                 {"count": len(notes), "notes": notes}, indent=2, ensure_ascii=False
             )

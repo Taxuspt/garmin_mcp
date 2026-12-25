@@ -8,6 +8,7 @@ import copy
 import json
 
 import pytest
+from garminconnect import GarminConnectTooManyRequestsError
 from mcp.server.fastmcp import FastMCP
 
 from garmin_mcp import calendar_events
@@ -627,7 +628,7 @@ async def test_get_notes(edit_app, mock_garmin_client):
 async def test_get_notes_lists_a_note_it_cannot_read(edit_app, mock_garmin_client):
     def fetch(path):
         if path.endswith("/4"):
-            raise RuntimeError("API Error 429")
+            raise RuntimeError("API Error 404")
         return dict(STORED_NOTE)
 
     mock_garmin_client.connectapi.side_effect = fetch
@@ -642,7 +643,28 @@ async def test_get_notes_lists_a_note_it_cannot_read(edit_app, mock_garmin_clien
     assert data["notes"][0]["text"] == "no run"
     unread = data["notes"][1]
     assert (unread["note_id"], unread["date"], unread["title"]) == (4, "2027-09-12", "Massage")
-    assert "API Error 429" in unread["error"]
+    assert "API Error 404" in unread["error"]
+
+
+@pytest.mark.asyncio
+async def test_get_notes_stops_requesting_when_rate_limited(edit_app, mock_garmin_client):
+    def fetch(path):
+        if path.endswith("/3"):
+            return dict(STORED_NOTE)
+        raise GarminConnectTooManyRequestsError("Rate limit exceeded")
+
+    mock_garmin_client.connectapi.side_effect = fetch
+    items = [
+        {"itemType": "note", "id": id_, "date": f"2027-09-{id_:02d}", "title": f"Note {id_}"}
+        for id_ in (3, 4, 5, 6)
+    ]
+    mock_garmin_client.get_scheduled_workouts.return_value = {"calendarItems": items}
+    args = {"start_date": "2027-09-01", "end_date": "2027-09-15"}
+    data = json.loads(await _text(edit_app, "get_calendar_notes", args))
+    assert mock_garmin_client.connectapi.call_count == 2
+    assert data["notes"][0]["text"] == "no run"
+    assert [note["title"] for note in data["notes"][1:]] == ["Note 4", "Note 5", "Note 6"]
+    assert all("Rate limit exceeded" in note["error"] for note in data["notes"][1:])
 
 
 @pytest.mark.asyncio
