@@ -1269,11 +1269,14 @@ def register_tools(app):
                          has (Garmin normally uses seven).
             scale_floors: Scale the saved floors proportionally to the FTP
                          change (new floor = old floor * new FTP / current
-                         FTP, rounded half-up to whole watts and kept
-                         strictly increasing). Requires
-                         functional_threshold_power and cannot be combined
-                         with zone_floors. Default false leaves the floors
-                         unchanged.
+                         FTP, rounded half-up to whole watts; neighbouring
+                         floors that round together are bumped to stay
+                         strictly increasing). The saved floors must already
+                         be strictly increasing: a flat or decreasing saved
+                         profile is rejected, so pass zone_floors explicitly
+                         for it. Requires functional_threshold_power and
+                         cannot be combined with zone_floors. Default false
+                         leaves the floors unchanged.
             confirm: Set true after reviewing the preview to write the change.
         """
         if (
@@ -1324,6 +1327,7 @@ def register_tools(app):
                     )
                 scale_ratio = functional_threshold_power / current_ftp
                 scaled: List[int] = []
+                previous_saved: Optional[int] = None
                 for zone in range(1, zone_count + 1):
                     floor = current.get(f"zone{zone}Floor")
                     if not _is_whole_number(floor):
@@ -1331,6 +1335,18 @@ def register_tools(app):
                             f"cannot scale zone floors: zone{zone}Floor is not a whole "
                             "number of watts; pass zone_floors explicitly"
                         )
+                    if previous_saved is not None and floor <= previous_saved:
+                        # Scaling preserves order, so a flat or decreasing saved
+                        # profile would come back as fabricated consecutive watts
+                        # (0, 1, 2, ...). Reject it and ask for explicit floors
+                        # instead of bumping.
+                        raise ValueError(
+                            f"cannot scale zone floors: the saved profile is not "
+                            f"strictly increasing (zone{zone - 1}Floor="
+                            f"{previous_saved}, zone{zone}Floor={floor}); pass "
+                            "zone_floors explicitly"
+                        )
+                    previous_saved = floor
                     # Exact integer round-half-up: float drift could otherwise move a
                     # floor by a watt at .5 boundaries versus the documented formula.
                     value = (
