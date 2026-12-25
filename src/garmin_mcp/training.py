@@ -1623,7 +1623,8 @@ def register_tools(app):
         load range) to judge whether load is building steadily or spiking.
 
         Days on which the device produced no new training-status record are omitted rather than
-        filled with the previous day's values.
+        filled with the previous day's values. If that device is not the primary tracker, such a
+        day still returns the tracker's own acute load when there is one.
 
         Recommended range: 4-8 weeks. Maximum: 90 days.
         Empty days are skipped; a failed daily request returns an error.
@@ -1670,12 +1671,14 @@ def register_tools(app):
                     )
                     # mostRecentTrainingStatus is the latest record as of
                     # date_str. When the device did not sync or recompute that
-                    # day, the record carries an earlier calendarDate; skip it
-                    # instead of relabelling yesterday's values as today's.
+                    # day, the record carries an earlier calendarDate; drop it
+                    # instead of relabelling yesterday's values as today's. The
+                    # tracker's readiness load, read below, has its own date.
                     record_date = status_data.get("calendarDate")
-                    if isinstance(record_date, str) and record_date[:10] != date_str:
-                        current += datetime.timedelta(days=1)
-                        continue
+                    is_stale = isinstance(record_date, str) and record_date[:10] != date_str
+                    if is_stale:
+                        data = status_data = {}
+                        reporting_id = reporting_name = None
                     atl_dto = status_data.get("acuteTrainingLoadDTO") or {}
                     most_recent_vo2 = data.get("mostRecentVO2Max") or {}
                     vo2_data = most_recent_vo2.get("generic") or {}
@@ -1704,7 +1707,7 @@ def register_tools(app):
                         acwr = None
                         if atl is not None:
                             entry["atl_source"] = "training_readiness"
-                        else:
+                        elif not is_stale or "readiness_error" in entry:
                             entry["atl_source"] = "unavailable"
                             entry["atl_unavailable_reason"] = readiness_reason
                     if atl is not None:
