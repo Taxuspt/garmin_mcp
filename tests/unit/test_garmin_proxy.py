@@ -83,6 +83,9 @@ class TestGarminProxy:
                 proxy.get_activities()
             assert "did not return within" in str(exc.value)
             assert "GARMIN_MCP_CALL_TIMEOUT" in str(exc.value)
+            # The abandoned request may still complete, so a write must not be
+            # repeated blindly.
+            assert "for a change, first check whether it was saved" in str(exc.value)
         finally:
             blocked.set()  # release the abandoned worker thread
 

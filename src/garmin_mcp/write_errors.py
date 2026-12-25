@@ -21,6 +21,7 @@ once on a 401; that retry is safe because Garmin rejected the first request.)
 import json
 import logging
 import re
+import struct
 import uuid
 
 import requests
@@ -83,8 +84,9 @@ class WriteTracker:
         tracker = WriteTracker("log_food", "Error logging food")
         try:
             ...read-only lookups...
+            send = garmin_client.client.put  # waits for the login
             tracker.sending()
-            resp = garmin_client.client.put(...)
+            resp = send(...)
             tracker.committed()
             ...
         except Exception as exc:
@@ -132,6 +134,11 @@ class WriteTracker:
             return "garmin_request", "unknown"
         if isinstance(exc, TimeoutError):
             return "garmin_request", "unknown" if self.sent else False
+        if isinstance(
+            exc, (ValueError, OverflowError, struct.error)
+        ) and not isinstance(exc, json.JSONDecodeError):
+            # garminconnect checks and encodes its arguments before it sends them.
+            return "internal", False
         return "internal", "unknown" if self.sent else False
 
     def error(self, exc):
