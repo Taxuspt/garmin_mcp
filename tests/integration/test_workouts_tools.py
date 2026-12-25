@@ -6,6 +6,9 @@ Tests workout tools using FastMCP integration with mocked Garmin API responses.
 import pytest
 import json
 from unittest.mock import Mock, call
+
+import garminconnect
+import requests
 from mcp.server.fastmcp import FastMCP
 
 from garmin_mcp import workouts
@@ -3565,6 +3568,53 @@ async def test_update_workout_rejects_partial_data(app_with_workouts, mock_garmi
     mock_garmin_client.update_workout.assert_not_called()
 
 
+def _repeat_workout(iterations, value):
+    step = {
+        "type": "ExecutableStepDTO",
+        "stepOrder": 2,
+        "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
+        "endConditionValue": 60.0,
+    }
+    group = {
+        "type": "RepeatGroupDTO",
+        "stepOrder": 1,
+        "numberOfIterations": iterations,
+        "endCondition": {"conditionTypeId": 7, "conditionTypeKey": "iterations"},
+        "endConditionValue": value,
+        "workoutSteps": [step],
+    }
+    return _running_workout_with_steps([group], name="Intervals")
+
+
+@pytest.mark.asyncio
+async def test_update_workout_rejects_another_workouts_data(app_with_workouts, mock_garmin_client):
+    args = {"workout_id": 222, "workout_data": {**_repeat_workout(6, 6.0), "workoutId": 111}}
+    result = json.loads(await _text(app_with_workouts, "update_workout", args))
+    assert "workout_data is workout 111, not 222" in result["message"]
+    assert result["write_committed"] is False
+    mock_garmin_client.update_workout.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_workout_rejects_conflicting_iterations(app_with_workouts, mock_garmin_client):
+    args = {"workout_id": 7, "workout_data": _repeat_workout(6, 4.0)}
+    result = json.loads(await _text(app_with_workouts, "update_workout", args))
+    assert "numberOfIterations 6 but endConditionValue 4.0" in result["message"]
+    mock_garmin_client.update_workout.assert_not_called()
+
+    args = {"workout_id": 7, "workout_data": {**_repeat_workout(6, 6.0), "workoutId": 7}}
+    result = json.loads(await _text(app_with_workouts, "update_workout", args))
+    assert result["status"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_copy_workout_rejects_a_blank_name(app_with_workouts, mock_garmin_client):
+    args = {"workout_id": 7, "name": " "}
+    result = json.loads(await _text(app_with_workouts, "copy_workout", args))
+    assert result["write_committed"] is False
+    mock_garmin_client.copy_workout.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_copy_workout(app_with_workouts, mock_garmin_client):
     mock_garmin_client.copy_workout.return_value = {"workoutId": 8, "workoutName": "Copy"}
@@ -3583,11 +3633,55 @@ async def test_search_training_plans(app_with_workouts, mock_garmin_client):
 
 
 @pytest.mark.asyncio
-async def test_schedule_training_plan(app_with_workouts, mock_garmin_client):
-    mock_garmin_client.schedule_training_plan.return_value = PLAN
+async def test_search_training_plans_without_a_goal(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.search_training_plans.return_value = {"trainingPlanList": [PLAN] * 100}
+    data = json.loads(await _text(app_with_workouts, "search_training_plans", {}))
+    assert "Only the first 100 plans" in data["note"]
+    mock_garmin_client.search_training_plans.assert_called_once_with(
+        1, 100, categories="STATIC", types="Running"
+    )
+
+
+@pytest.fixture
+def http(app_with_workouts):
+    """A real garminconnect client whose HTTP session is mocked."""
+    client = garminconnect.Garmin(retry_min_wait=0, retry_max_wait=0)
+    client.client.di_token = "token"
+    client.client._token_expires_soon = lambda: False
+    client.client._api_session = Mock()
+    workouts.configure(client)
+    return client.client._api_session.request
+
+
+@pytest.mark.asyncio
+async def test_schedule_training_plan(app_with_workouts, http):
+    http.return_value = Mock(status_code=200, json=lambda: PLAN)
     args = {"plan_id": 4, "start_date": "2027-08-02"}
     data = json.loads(await _text(app_with_workouts, "schedule_training_plan", args))
     assert data["plan"]["end_date"] == "2027-10-24"
+    method, url = http.call_args.args
+    assert method == "GET"
+    assert url.endswith("/trainingplan-service/trainingplan/schedule/4")
+    assert http.call_args.kwargs["params"] == {"startDate": "2027-08-02"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"side_effect": requests.exceptions.ReadTimeout("timed out")},
+        {"side_effect": requests.exceptions.ConnectionError("connection dropped")},
+        {"return_value": Mock(status_code=503, json=dict)},
+    ],
+)
+async def test_schedule_training_plan_is_sent_once(app_with_workouts, http, failure):
+    """Garmin schedules on a GET, which garminconnect would otherwise retry."""
+    http.configure_mock(**failure)
+    args = {"plan_id": 4, "start_date": "2027-08-02"}
+    result = json.loads(await _text(app_with_workouts, "schedule_training_plan", args))
+    assert http.call_count == 1
+    assert result["write_committed"] == "unknown"
+    assert "get_training_plans" in result["hint"]
 
 
 @pytest.mark.asyncio

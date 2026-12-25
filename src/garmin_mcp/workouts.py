@@ -427,6 +427,37 @@ def _validate_target_type_steps(workout_data: dict) -> None:
             _validate_target_type_step(step, path)
 
 
+def _require_positive_id(value: int, field: str) -> None:
+    if value <= 0:
+        raise ValueError(f"Invalid {field} {value}: expected a positive number")
+
+
+def _validate_repeat_iterations(workout_data: dict) -> None:
+    """Reject repeat groups whose two iteration counts disagree.
+
+    Garmin stores the count of an iterations group in both numberOfIterations
+    and endConditionValue, so editing only one of them is ambiguous.
+    """
+    for step, path in _iter_workout_steps(workout_data):
+        end_condition = step.get('endCondition')
+        if (
+            step.get('type') != 'RepeatGroupDTO'
+            or not isinstance(end_condition, dict)
+            or 'iterations' not in (
+                end_condition.get('conditionTypeKey'),
+                END_CONDITION_TYPE_KEYS.get(end_condition.get('conditionTypeId')),
+            )
+        ):
+            continue
+        iterations = step.get('numberOfIterations')
+        value = step.get('endConditionValue')
+        if None not in (iterations, value) and iterations != value:
+            raise ValueError(
+                f"{path} has numberOfIterations {iterations} but endConditionValue "
+                f"{value}; set both to the same count"
+            )
+
+
 def _curate_workout_summary(workout: dict) -> dict:
     """Extract essential workout metadata for list views"""
     sport_type = workout.get('sportType') or {}
@@ -1842,13 +1873,22 @@ def register_tools(app):
         """
         tracker = WriteTracker("update_workout", "Error updating workout")
         try:
+            _require_positive_id(workout_id, "workout_id")
             if not workout_data.get("workoutSegments"):
                 raise ValueError(
                     "workout_data must be the complete workout, including workoutSegments"
                 )
+            # garminconnect overwrites workoutId in the data with workout_id.
+            data_id = workout_data.get("workoutId")
+            if data_id is not None and str(data_id) != str(workout_id):
+                raise ValueError(
+                    f"workout_data is workout {data_id}, not {workout_id}; "
+                    "use copy_workout to make a new workout from it"
+                )
             _normalize_workout_steps(workout_data)
             _validate_end_condition_steps(workout_data)
             _validate_target_type_steps(workout_data)
+            _validate_repeat_iterations(workout_data)
             tracker.sending()
             garmin_client.update_workout(workout_id, workout_data)
             tracker.committed()
@@ -1873,6 +1913,9 @@ def register_tools(app):
         """
         tracker = WriteTracker("copy_workout", "Error copying workout")
         try:
+            _require_positive_id(workout_id, "workout_id")
+            if not name.strip():
+                raise ValueError("name must not be empty")
             tracker.sending()
             copy = garmin_client.copy_workout(workout_id, name)
             tracker.committed()
@@ -1900,13 +1943,16 @@ def register_tools(app):
             goal: Only plans for this goal (default: all)
         """
         try:
-            filters = {"categories": "STATIC"}
+            filters = {"categories": "STATIC", "types": "Running"}
             if goal:
-                # subTypes is ignored unless types is set too.
-                filters.update(types="Running", subTypes=goal)
-            result = garmin_client.search_training_plans(1, 100, **filters) or {}
+                filters["subTypes"] = goal
+            limit = 100
+            result = garmin_client.search_training_plans(1, limit, **filters) or {}
             plans = [_curate_training_plan(p) for p in result.get("trainingPlanList") or []]
-            return json.dumps({"count": len(plans), "plans": plans}, indent=2)
+            found = {"count": len(plans), "plans": plans}
+            if len(plans) >= limit:
+                found["note"] = f"Only the first {limit} plans are shown; set goal to narrow them."
+            return json.dumps(found, indent=2)
         except Exception as e:
             return f"Error searching training plans: {str(e)}"
 
@@ -1931,11 +1977,24 @@ def register_tools(app):
             plan_id: ID of the plan (from search_training_plans)
             start_date: First day of the plan in YYYY-MM-DD format
         """
-        tracker = WriteTracker("schedule_training_plan", "Error scheduling training plan")
+        tracker = WriteTracker(
+            "schedule_training_plan",
+            "Error scheduling training plan",
+            check_with="get_training_plans",
+        )
         try:
             _validate_date(start_date)
+            _require_positive_id(plan_id, "plan_id")
             tracker.sending()
-            plan = garmin_client.schedule_training_plan(plan_id, start_date)
+            # Garmin schedules the plan on a GET. The library's own method goes
+            # through its connectapi(), which retries a GET after a timeout or
+            # 5xx and could schedule the plan again, so send it once here.
+            plan = garmin_client.client.request(
+                "GET",
+                "connectapi",
+                f"/trainingplan-service/trainingplan/schedule/{plan_id}",
+                params={"startDate": start_date},
+            ).json()
             tracker.committed()
             return json.dumps(
                 {"status": "success", "plan": _curate_training_plan(plan)}, indent=2
