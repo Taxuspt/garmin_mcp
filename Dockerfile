@@ -62,7 +62,7 @@ import urllib.request
 
 if os.environ.get("GARMIN_MCP_TRANSPORT", "stdio").strip().lower() == "stdio":
     sys.exit(0)
-host = os.environ.get("GARMIN_MCP_HOST", "127.0.0.1")
+host = os.environ.get("GARMIN_MCP_HOST", "").strip() or "127.0.0.1"
 host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
 if ":" in host:
     host = f"[{host}]"
