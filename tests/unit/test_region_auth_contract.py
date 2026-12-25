@@ -31,7 +31,10 @@ def _token_response(access_token="synthetic-access-token"):
 def test_mobile_login_consumes_ticket_in_selected_region(region_client, monkeypatch):
     """SSO and DI must use the same region and the same service URL."""
     client, domain = region_client
+    # The library pauses between loading the sign-in page and submitting.
+    monkeypatch.setattr("garminconnect.client.sso.time.sleep", lambda _seconds: None)
     session = Mock()
+    session.get.return_value.status_code = 200
     session.post.return_value.status_code = 200
     session.post.return_value.json.return_value = {
         "responseStatus": {"type": "SUCCESSFUL"},
@@ -54,11 +57,14 @@ def test_mobile_login_consumes_ticket_in_selected_region(region_client, monkeypa
     assert token_post.call_args.kwargs["data"]["service_ticket"] == "synthetic-service-ticket"
     assert client.di_token == "synthetic-access-token"
     assert client.di_refresh_token == "synthetic-refresh-token"
-    # A successful DI exchange must not enter the JWT_WEB fallback which
-    # produced the unresolved mobile.integration.garmin.com error for CN.
-    # 0.3.21 first opens the SSO sign-in page, so only SSO requests are allowed.
-    for call in session.get.call_args_list:
-        assert call.args[0].startswith(f"https://sso.{domain}/")
+    # The only GET is the sign-in page that sets the login cookies. A successful
+    # DI exchange must not enter the JWT_WEB fallback, which sends the ticket in
+    # a GET and produced the unresolved mobile.integration.garmin.com error for CN.
+    session.get.assert_called_once()
+    assert session.get.call_args.args[0] == f"https://sso.{domain}/mobile/sso/en_US/sign-in"
+    assert session.get.call_args.kwargs["params"]["service"] == service_url
+    assert "ticket" not in session.get.call_args.kwargs["params"]
+    assert client.jwt_web is None
 
 
 def test_default_ticket_exchange_uses_selected_region(region_client, monkeypatch):

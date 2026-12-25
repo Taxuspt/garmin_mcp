@@ -5,14 +5,39 @@ import os
 from pathlib import Path
 from typing import Tuple
 
+import requests
 from garminconnect import (
     Garmin,
     GarminConnectConnectionError,
     GarminConnectTooManyRequestsError,
 )
 
+from garmin_mcp.write_errors import _upstream
+
 # The one file garminconnect reads from the token directory.
 TOKEN_FILE_NAME = "garmin_tokens.json"
+
+
+def read_secret_env(name: str) -> str | None:
+    """Return $NAME, or the contents of the file named by $NAME_FILE.
+
+    Raises ValueError when both are set, or when the file cannot be read
+    (missing, mistyped or unreadable secret mounts), so callers can report
+    a clean message instead of an OSError traceback.
+    """
+    value = os.environ.get(name)
+    file_path = os.environ.get(f"{name}_FILE")
+    if value and file_path:
+        raise ValueError(f"Must only provide one of {name} and {name}_FILE, got both")
+    if file_path:
+        try:
+            with open(file_path, "r") as fh:
+                return fh.read().rstrip()
+        except OSError as exc:
+            raise ValueError(
+                f"Cannot read {name}_FILE '{file_path}': {exc.strerror or exc}"
+            ) from exc
+    return value
 
 
 def resolve_token_path(path: str) -> str:
@@ -25,6 +50,68 @@ def resolve_token_path(path: str) -> str:
     expanded = os.path.expandvars(path)
     expanded = expanded.replace("${HOME}", os.path.expanduser("~"))
     return os.path.expanduser(expanded)
+
+
+def describe_token_symlink(token_path: str, saving: bool = False) -> str:
+    """Explain which symlink stops garminconnect from using a token path.
+
+    garminconnect 0.3.22 refuses a token path that is, or passes through, a
+    symlink not owned by root, so a planted link cannot redirect tokens. It
+    also refuses to read a token file that is itself a symlink. Saving replaces
+    such a file, so with ``saving`` only the first case counts.
+
+    Returns "" when no symlink is in the way.
+    """
+    path = Path(resolve_token_path(token_path))
+    for link in (path, *path.parents):
+        try:
+            refused = link.is_symlink() and not (
+                os.name == "posix" and link.lstat().st_uid == 0
+            )
+        except OSError as exc:
+            return f"Token path '{path}' cannot be checked for symlinks: {exc.strerror or exc}."
+        if refused:
+            real = os.path.realpath(path)
+            # A link loop has no real path, and garminconnect treats a path
+            # without a .json suffix as a directory.
+            usable = not os.path.islink(real) and (
+                os.path.isdir(real)
+                or not os.path.exists(real)
+                or real.lower().endswith(".json")
+            )
+            target = f"the real path instead: '{real}'" if usable else "a directory without symlinks"
+            return (
+                f"Token path '{path}' goes through the symlink '{link}', which "
+                f"garminconnect refuses to use. Set GARMINTOKENS (or --token-path) to {target}."
+            )
+    try:
+        token_file = path if path.is_file() else path / TOKEN_FILE_NAME
+        file_is_link = token_file.is_symlink()
+    except OSError:
+        return ""  # Unreadable, not symlinked; loading it reports the real error.
+    if not saving and hasattr(os, "O_NOFOLLOW") and file_is_link:
+        return (
+            f"Token file '{token_file}' is a symlink, which garminconnect refuses to "
+            "read. Replace it with a regular file, or run garmin-mcp-auth "
+            "--force-reauth to save new tokens there."
+        )
+    return ""
+
+
+def save_tokens(client, token_path: str) -> None:
+    """Save a logged-in garminconnect client's tokens with owner-only permissions.
+
+    When Garmin's token exchange fails, garminconnect falls back to a web
+    session cookie that it cannot save: dump() would then write empty tokens
+    over any good ones already there. Refuse that instead.
+    """
+    if not client.di_token:
+        raise GarminConnectConnectionError(
+            "Garmin accepted the login but did not issue tokens that can be saved. "
+            f"Nothing was written to '{token_path}'. Wait a few minutes and try again."
+        )
+    client.dump(token_path)
+    secure_token_dir(token_path)
 
 
 def secure_token_dir(path: str) -> None:
@@ -102,6 +189,10 @@ def validate_tokens(token_path: str = None, is_cn: bool = False) -> Tuple[bool, 
     # Check if tokens exist
     if not token_exists(token_path):
         return False, f"Token directory not found: {token_path}"
+
+    symlink_problem = describe_token_symlink(token_path)
+    if symlink_problem:
+        return False, symlink_problem
 
     # Suppress stderr during validation to avoid confusing library error messages
     old_stderr = sys.stderr
@@ -283,6 +374,40 @@ def _looks_like_rejection(message: str) -> bool:
     return any(marker in lowered for marker in ("401", "403", "unauthorized", "forbidden"))
 
 
+_NETWORK_ERRORS = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+    TimeoutError,
+)
+
+
+def _unreachable_cause(error: BaseException):
+    """Return the link in ``error``'s cause chain showing Garmin was unreachable.
+
+    garminconnect wraps a failed profile fetch in
+    GarminConnectAuthenticationError("Failed to retrieve social profile") from
+    the real error, so a DNS failure or a Garmin 5xx only shows up in
+    ``__cause__``. Returns None if no link is a network/5xx failure, or if any
+    link looks like a 401/403 rejection.
+    """
+    unreachable = None
+    seen = set()
+    link = error
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        status, _ = _upstream(link)
+        if status in (401, 403) or _looks_like_rejection(str(link)):
+            return None
+        network_error = isinstance(link, _NETWORK_ERRORS)
+        server_error = isinstance(link, GarminConnectConnectionError) and (
+            status is None or status >= 500
+        )
+        if unreachable is None and (network_error or server_error):
+            unreachable = link
+        link = link.__cause__ or link.__context__
+    return unreachable
+
+
 def describe_token_failure(token_path: str, error: BaseException) -> str:
     """Explain why a login from saved tokens failed, with the resolved path.
 
@@ -302,6 +427,9 @@ def describe_token_failure(token_path: str, error: BaseException) -> str:
             f"Garmin rate-limited the login (429) while loading tokens from {where}. "
             "Wait a few minutes and retry."
         )
+    symlink_problem = describe_token_symlink(info["path"])
+    if symlink_problem:
+        return symlink_problem
     if not info["exists"]:
         return (
             f"No token directory at {where}. Run garmin-mcp-auth; it saves tokens "
@@ -321,6 +449,14 @@ def describe_token_failure(token_path: str, error: BaseException) -> str:
         )
     if isinstance(error, GarminConnectConnectionError) and not _looks_like_rejection(detail):
         return f"Could not reach Garmin Connect to check the tokens in {where}: {detail}"
+    cause = _unreachable_cause(error)
+    if cause is not None:
+        cause_text = str(cause).strip()
+        cause_detail = cause_text.splitlines()[0][:200] if cause_text else cause.__class__.__name__
+        return (
+            f"Could not reach Garmin Connect to check the tokens in {where}: "
+            f"{detail} ({cause_detail})"
+        )
     return (
         f"Tokens in {where} loaded but Garmin rejected them (expired, revoked, or "
         f"for the other region): {detail}. Run garmin-mcp-auth --force-reauth."

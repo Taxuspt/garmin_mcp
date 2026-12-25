@@ -147,3 +147,73 @@ def test_cli_post_save_verification_failure_retains_tokens_and_diagnoses_stage(
     assert "profile" in error.lower()
     assert "Failed to retrieve user settings" in error
     assert "Invalid email or password" not in error
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_cli_keeps_mfa_tokens_when_profile_load_fails(monkeypatch, tmp_path, capsys, status):
+    """A Garmin failure right after a valid MFA code must not cost the tokens."""
+    from garminconnect.client import Client
+
+    def accept_mfa(self, code):
+        assert code == "123456"
+        self.di_token, self.di_refresh_token, self.di_client_id = "a", "b", "c"
+
+    def failing_request(self, method, path, **kwargs):
+        error = GarminConnectConnectionError(f"API Error {status} - unavailable")
+        error.response = Mock(status_code=status)
+        raise error
+
+    monkeypatch.setattr(Client, "login", lambda self, *a, **k: ("needs_mfa", {}))
+    monkeypatch.setattr(Client, "_complete_mfa", accept_mfa)
+    monkeypatch.setattr(Client, "_run_request", failing_request)
+    monkeypatch.setattr("garminconnect.api.base.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(auth_cli, "get_credentials", lambda: ("user@example.invalid", "unused"))
+    monkeypatch.setattr(auth_cli, "get_mfa", lambda: "123456")
+    store = tmp_path.resolve() / "tokens"
+
+    assert auth_cli.authenticate(str(store), str(tmp_path / "b64"), force_reauth=True) is False
+
+    err = capsys.readouterr().err
+    assert "Token files were retained" in err
+    assert str(status) in err
+    assert '"di_token": "a"' in (store / "garmin_tokens.json").read_text()
+
+
+@pytest.mark.parametrize("entry", ["cli", "cli-mfa", "server"])
+def test_login_without_reusable_tokens_keeps_the_saved_ones(monkeypatch, tmp_path, capsys, entry):
+    """A web-cookie-only login has nothing to save, so it must not write nulls."""
+    from garminconnect.client import Client
+
+    def cookie_only(self, *args, **kwargs):
+        self.jwt_web = "synthetic-cookie"
+        return None, None
+
+    def failing_request(self, method, path, **kwargs):
+        error = GarminConnectConnectionError("API Error 503 - unavailable")
+        error.response = Mock(status_code=503)
+        raise error
+
+    needs_mfa = entry == "cli-mfa"
+    monkeypatch.setattr(Client, "login", (lambda self, *a, **k: ("needs_mfa", {})) if needs_mfa else cookie_only)
+    monkeypatch.setattr(Client, "_complete_mfa", cookie_only)
+    monkeypatch.setattr(Client, "_run_request", failing_request)
+    monkeypatch.setattr("garminconnect.api.base.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(auth_cli, "get_credentials", lambda: ("user@example.invalid", "unused"))
+    monkeypatch.setattr(auth_cli, "get_mfa", lambda: "123456")
+    store = tmp_path.resolve() / "tokens"
+    store.mkdir()
+    saved = '{"di_token": "old", "di_refresh_token": "old", "di_client_id": "c"}'
+    (store / "garmin_tokens.json").write_text(saved)
+    export = tmp_path / "b64"
+
+    if entry == "server":
+        result = garmin_mcp.init_api("user@example.invalid", "unused", str(store), str(export))
+        assert result is None
+    else:
+        assert auth_cli.authenticate(str(store), str(export), force_reauth=True) is False
+
+    assert (store / "garmin_tokens.json").read_text() == saved
+    assert not export.exists()
+    err = capsys.readouterr().err
+    assert "did not issue tokens that can be saved" in err
+    assert "synthetic-cookie" not in err
