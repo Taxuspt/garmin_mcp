@@ -3508,20 +3508,91 @@ async def test_get_scheduled_workouts_exposes_scheduled_id(app_with_workouts, mo
 
 
 @pytest.mark.asyncio
-async def test_get_scheduled_workouts_handles_null_graphql_data(app_with_workouts, mock_garmin_client):
-    """A GraphQL error response ({"data": null}) must not crash the tool.
-
-    "data" is present but null, so it passes the `"data" not in result`
-    guard; `result.get("data", {})` then returns None and the chained
-    `.get("workoutScheduleSummariesScalar", [])` raised
-    "'NoneType' object has no attribute 'get'".
-    """
-    mock_garmin_client.query_garmin_graphql.return_value = {"data": None}
+@pytest.mark.parametrize("response, expected", [
+    ({"errors": [{"message": "upstream timeout"}], "data": None}, "upstream timeout"),
+    ({"errors": [{"message": "bad range"}]}, "bad range"),
+    (
+        {
+            "errors": [{"message": "scalar failed"}],
+            "data": {"workoutScheduleSummariesScalar": None},
+        },
+        "scalar failed",
+    ),
+    ({"data": None}, "without data"),
+    (None, "unexpected GraphQL response"),
+])
+async def test_get_scheduled_workouts_reports_graphql_errors(
+    app_with_workouts, mock_garmin_client, response, expected
+):
+    """A failed query must not read as an empty calendar."""
+    mock_garmin_client.query_garmin_graphql.return_value = response
 
     result = await app_with_workouts.call_tool(
         "get_scheduled_workouts",
         {"start_date": "2024-01-08", "end_date": "2024-01-15"},
     )
+
     text = result[0][0].text
-    assert "NoneType" not in text
-    assert "No workouts scheduled" in text
+    assert text.startswith("Error retrieving scheduled workouts:")
+    assert expected in text
+
+
+@pytest.mark.asyncio
+async def test_get_scheduled_workouts_empty_list_is_not_an_error(
+    app_with_workouts, mock_garmin_client
+):
+    result = await app_with_workouts.call_tool(
+        "get_scheduled_workouts",
+        {"start_date": "2024-01-08", "end_date": "2024-01-15"},
+    )
+    assert result[0][0].text == (
+        "No workouts scheduled between 2024-01-08 and 2024-01-15."
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_scheduled_workouts_keeps_rows_with_partial_error(
+    app_with_workouts, mock_garmin_client
+):
+    mock_garmin_client.query_garmin_graphql.return_value = {
+        "errors": [{"message": "partial failure"}],
+        "data": {"workoutScheduleSummariesScalar": [
+            {"workoutId": 123456, "scheduleDate": "2024-01-15"}
+        ]},
+    }
+
+    result = await app_with_workouts.call_tool(
+        "get_scheduled_workouts",
+        {"start_date": "2024-01-08", "end_date": "2024-01-15"},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["count"] == 1
+    assert "partial failure" in data["warning"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, arguments", [
+    ("schedule_workout", {"workout_id": 123456, "calendar_date": "2024-01-15"}),
+    (
+        "schedule_workouts",
+        {"schedules": [{"workout_id": 123456, "calendar_date": "2024-01-15"}]},
+    ),
+])
+async def test_schedule_tools_warn_when_duplicate_check_fails(
+    app_with_workouts, mock_garmin_client, tool, arguments
+):
+    mock_garmin_client.query_garmin_graphql.return_value = {
+        "errors": [{"message": "upstream timeout"}], "data": None
+    }
+    mock_garmin_client.client.post.return_value = Mock(
+        status_code=200, json=Mock(return_value={"workoutScheduleId": 555})
+    )
+
+    result = await app_with_workouts.call_tool(tool, arguments)
+
+    data = json.loads(result[0][0].text)
+    entry = data["results"][0] if tool == "schedule_workouts" else data
+    assert entry["status"] == "success"
+    assert "upstream timeout" in entry["warning"]
+    mock_garmin_client.client.post.assert_called_once()

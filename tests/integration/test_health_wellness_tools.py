@@ -5,6 +5,7 @@ Tests all 22 health and wellness tools using FastMCP integration with mocked Gar
 """
 import datetime
 import json
+from zoneinfo import ZoneInfo
 
 import pytest
 from unittest.mock import Mock
@@ -120,6 +121,90 @@ async def test_get_stats_range_tool(app_with_health_wellness, mock_garmin_client
     assert today_entry["steps"] is None  # no STEPS entry for today yet
     assert today_entry["has_data"] is True
     assert today_entry["is_partial"] is True
+
+
+# These zones are 26 hours apart, so they never share a calendar date and at
+# least one of them is on a different date than the host.
+@pytest.fixture(params=["Etc/GMT-14", "Etc/GMT+12"])
+def user_today(request, monkeypatch):
+    """Today's date for a user whose GARMIN_TZ differs from the host's zone."""
+    monkeypatch.setenv("GARMIN_TZ", request.param)
+    return datetime.datetime.now(ZoneInfo(request.param)).date()
+
+
+@pytest.mark.asyncio
+async def test_get_stats_range_flags_the_users_today_as_partial(
+    app_with_health_wellness, mock_garmin_client, user_today
+):
+    days = [(user_today + datetime.timedelta(days=n)).isoformat() for n in (-1, 0)]
+    mock_garmin_client.connectapi.side_effect = [
+        {"values": [{"calendarDate": d, "values": {"totalCalories": 2000}} for d in days]},
+        {"values": []},
+    ]
+
+    result = await app_with_health_wellness.call_tool(
+        "get_stats_range", {"start_date": days[0], "end_date": days[1]}
+    )
+
+    data = json.loads(result[0][0].text)
+    assert [d["is_partial"] for d in data["days"]] == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_get_energy_balance_excludes_the_users_partial_today(
+    app_with_health_wellness, mock_garmin_client, user_today
+):
+    yesterday = (user_today - datetime.timedelta(days=1)).isoformat()
+    today = user_today.isoformat()
+    mock_garmin_client.connectapi.side_effect = [
+        _energy_balance_intake_resp([(yesterday, 2000, 5), (today, 400, 1)]),
+        _energy_balance_calories_resp([(yesterday, 2600), (today, 900)]),
+    ]
+    mock_garmin_client.get_body_composition.return_value = {"dateWeightList": []}
+
+    result = await app_with_health_wellness.call_tool(
+        "get_energy_balance", {"start_date": yesterday, "end_date": today}
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["intake"]["mean_calories_per_day"] == 2000
+    assert data["intake"]["days_excluded_partial"] == 1
+    assert data["expenditure_garmin"]["mean_total_calories_per_day"] == 2600
+
+
+@pytest.mark.asyncio
+async def test_get_recovery_time_remaining_defaults_to_the_users_today(
+    app_with_health_wellness, mock_garmin_client, user_today
+):
+    mock_garmin_client.get_training_readiness.return_value = []
+    mock_garmin_client.get_morning_training_readiness.return_value = None
+    mock_garmin_client.get_activities.return_value = [
+        {"beginTimestamp": 1767225600000, "duration": 3600, "recoveryTime": 600}
+    ]
+
+    result = await app_with_health_wellness.call_tool("get_recovery_time_remaining", {})
+
+    mock_garmin_client.get_training_readiness.assert_called_once_with(user_today.isoformat())
+    # The activity estimate is only offered when the date counts as today.
+    assert json.loads(result[0][0].text)["source"] == "recent_activity"
+
+
+@pytest.mark.asyncio
+async def test_get_stats_range_with_invalid_garmin_tz_uses_the_host_date(
+    app_with_health_wellness, mock_garmin_client, monkeypatch
+):
+    monkeypatch.setenv("GARMIN_TZ", "Not/AZone")
+    today = datetime.date.today().isoformat()
+    mock_garmin_client.connectapi.side_effect = [
+        {"values": [{"calendarDate": today, "values": {"totalCalories": 900}}]},
+        {"values": []},
+    ]
+
+    result = await app_with_health_wellness.call_tool(
+        "get_stats_range", {"start_date": today, "end_date": today}
+    )
+
+    assert json.loads(result[0][0].text)["days"][0]["is_partial"] is True
 
 
 @pytest.mark.asyncio
