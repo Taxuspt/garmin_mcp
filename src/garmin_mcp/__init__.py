@@ -753,8 +753,8 @@ def main():
     # breaks the MCP stdio framing that Claude Desktop and other clients expect.
     # Force binary-transparent newlines so JSON messages arrive intact.
     if sys.platform == "win32":
-        import io
-        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, newline="\n")
+        # In place: a second TextIOWrapper would close the shared buffer when freed.
+        sys.stdout.reconfigure(newline="\n")
 
     # Garmin login (init_api) runs on a background thread below so it can't
     # block the MCP handshake (issue #255). That thread may still emit
