@@ -205,3 +205,20 @@ async def test_get_ecg_recording_server_error(app_with_ecg, ecg_client):
     text = _text(await app_with_ecg.call_tool("get_ecg_recording", {"ecg_id": "abc"}))
     assert text.startswith("Error retrieving ECG recording")
     assert "500" in text
+
+
+@pytest.mark.asyncio
+async def test_get_ecg_recordings_limits_range(app_with_ecg, ecg_client):
+    """1096 days are read in 12 requests; one more day is rejected before any call"""
+    ecg_client.get_ecg_daily.return_value = {"content": []}
+    text = _text(await app_with_ecg.call_tool(
+        "get_ecg_recordings", {"start_date": "2023-01-01", "end_date": "2026-01-01"}
+    ))
+    assert "at most 1096 days" in text
+    ecg_client.get_ecg_daily.assert_not_called()
+
+    text = _text(await app_with_ecg.call_tool(
+        "get_ecg_recordings", {"start_date": "2023-01-02", "end_date": "2026-01-01"}
+    ))
+    assert text.startswith("No ECG recordings found")
+    assert ecg_client.get_ecg_daily.call_count == 12
