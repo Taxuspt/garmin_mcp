@@ -3,7 +3,8 @@
 Write tools hand garminconnect timestamps with an explicit UTC offset, so the
 instant never depends on the server host's zone (in Docker or a remote HTTP
 deployment the host usually runs in UTC while the user doesn't). GARMIN_TZ (an IANA name such as "America/Los_Angeles") says which zone the
-user's local times are in; without it, write timestamps default to UTC.
+user's local times are in. Without it, tools that pass their client to
+resolve_local_time use the Garmin profile's zone; the others default to UTC.
 """
 
 import datetime
@@ -38,17 +39,28 @@ def read_timezone() -> Optional[datetime.tzinfo]:
         return None
 
 
-def resolve_local_time(value: Optional[str]) -> datetime.datetime:
+def resolve_local_time(value: Optional[str], client=None) -> datetime.datetime:
     """Parse a user date or timestamp into an aware datetime.
 
-    - "YYYY-MM-DD": that day at DATE_ONLY_TIME in GARMIN_TZ or UTC.
-    - "YYYY-MM-DDTHH:MM[:SS]": wall-clock time in GARMIN_TZ or UTC.
+    - "YYYY-MM-DD": that day at DATE_ONLY_TIME in the user's zone.
+    - "YYYY-MM-DDTHH:MM[:SS]": wall-clock time in the user's zone.
     - A timestamp with an offset (or "Z") keeps its offset.
-    - None or an empty string: now in GARMIN_TZ or UTC.
+    - None or an empty string: now in the user's zone.
+
+    The user's zone is GARMIN_TZ if set. Otherwise it is the Garmin profile's
+    zone when a garminconnect client is given (the library falls back to the
+    host's zone if it can't read the profile), or UTC without a client.
     """
-    tz = user_timezone() or datetime.timezone.utc
+    configured_tz = user_timezone()
+
+    def zone():
+        # Looked up only when needed: the first client.now() reads the profile.
+        if configured_tz is not None:
+            return configured_tz
+        return client.now().tzinfo if client is not None else datetime.timezone.utc
+
     if value is None or not str(value).strip():
-        return datetime.datetime.now(tz)
+        return datetime.datetime.now(zone())
 
     text = str(value).strip().replace("Z", "+00:00")
     try:
@@ -65,7 +77,7 @@ def resolve_local_time(value: Optional[str]) -> datetime.datetime:
         ) from e
 
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=tz)
+        dt = dt.replace(tzinfo=zone())
     return dt
 
 
