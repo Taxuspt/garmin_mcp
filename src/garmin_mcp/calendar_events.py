@@ -5,6 +5,7 @@ import json
 import re
 from datetime import date
 from typing import Annotated, Any, Dict, List, Literal, Optional
+from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
@@ -26,6 +27,9 @@ EventSport = Literal[
     "walking",
 ]
 EventPriority = Literal["primary", "supporting", "none"]
+
+# get_calendar_notes sends one request per month and one per note.
+MAX_NOTE_RANGE_DAYS = 366
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -57,6 +61,21 @@ def _validate_date(value: str, field: str = "date") -> date:
     if not _DATE_RE.match(value):
         raise ValueError(f"Invalid {field} '{value}': expected YYYY-MM-DD")
     return date.fromisoformat(value)
+
+
+def _require_text(value: Optional[str], message: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(message)
+
+
+def _validate_time_zone(value: str) -> None:
+    try:
+        ZoneInfo(value)
+    except (ValueError, OSError, KeyError):
+        # ZoneInfoNotFoundError is a KeyError; a directory name is an OSError.
+        raise ValueError(
+            f"Invalid time_zone '{value}': expected an IANA timezone such as Europe/Vilnius"
+        ) from None
 
 
 def _month_range(start: date, end: date):
@@ -178,6 +197,12 @@ def _apply_event_fields(
     """Set the given fields on a Garmin event object, leaving the rest alone."""
     if date is not None:
         _validate_date(date)
+    if name is not None:
+        _require_text(name, "name must not be empty")
+    if start_time is not None and not _TIME_RE.match(start_time):
+        raise ValueError(f"Invalid start_time '{start_time}': expected HH:MM")
+    if time_zone is not None:
+        _validate_time_zone(time_zone)
     for key, value in (
         ("eventName", name),
         ("date", date),
@@ -203,8 +228,6 @@ def _apply_event_fields(
         time_zone = time_zone or current.get("timeZoneId")
         if not start_time or not time_zone:
             raise ValueError("start_time and time_zone must be set together")
-        if not _TIME_RE.match(start_time):
-            raise ValueError(f"Invalid start_time '{start_time}': expected HH:MM")
         event["eventTimeLocal"] = {"startTimeHhMm": start_time, "timeZoneId": time_zone}
 
     customization = dict(_as_dict(event.get("eventCustomization")))
@@ -260,6 +283,24 @@ def _fetch_note(note_id: int) -> Dict[str, Any]:
     if not note:
         raise ValueError(f"No calendar note with ID {note_id}")
     return note
+
+
+def _read_note(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the curated note behind a calendar feed item.
+
+    The feed has the ID, date and title but not the text. When the note itself
+    cannot be read, report those, so one note does not hide the others.
+    """
+    try:
+        return _curate_note(_fetch_note(item["id"]))
+    except Exception as e:
+        return {
+            "note_id": item["id"],
+            "date": item.get("date"),
+            "title": item.get("title"),
+            "text": None,
+            "error": f"Could not read the note text: {e}",
+        }
 
 
 def _curate_note(note: Dict[str, Any]) -> Dict[str, Any]:
@@ -331,7 +372,13 @@ def register_tools(app):
                     if not isinstance(day, str) or not start_date <= day <= end_date:
                         continue
                     # Multi-month responses can repeat an event at the seams.
-                    key = (item.get("shareableEventUuid"), item.get("title"), day)
+                    # Private events have no UUID; two of them can share a
+                    # title and date, so tell those apart by ID.
+                    key = (
+                        item.get("shareableEventUuid") or item.get("id"),
+                        item.get("title"),
+                        day,
+                    )
                     if key in seen:
                         continue
                     seen.add(key)
@@ -509,6 +556,8 @@ def register_tools(app):
     async def get_calendar_notes(start_date: str, end_date: str) -> str:
         """Get the notes on the Garmin Connect calendar between two dates
 
+        Maximum range: 366 days per call.
+
         Args:
             start_date: Start date in YYYY-MM-DD format
             end_date: End date in YYYY-MM-DD format
@@ -518,18 +567,22 @@ def register_tools(app):
             end = _validate_date(end_date, "end_date")
             if start > end:
                 return "start_date must be on or before end_date."
+            days = (end - start).days + 1
+            if days > MAX_NOTE_RANGE_DAYS:
+                return (
+                    f"Date range too large ({days} days). "
+                    f"Maximum is {MAX_NOTE_RANGE_DAYS} days."
+                )
             # Months overlap at the seams, so key the notes by ID.
-            note_ids = {}
+            items = {}
             for year, month in _month_range(start, end):
                 for item in _fetch_month(year, month):
                     if not isinstance(item, dict) or item.get("itemType") != NOTE_ITEM_TYPE:
                         continue
                     if start_date <= (item.get("date") or "") <= end_date:
-                        note_ids[item["id"]] = item["date"]
-            # The calendar feed has only the title, not the text.
+                        items[item["id"]] = item
             notes = [
-                _curate_note(_fetch_note(note_id))
-                for note_id in sorted(note_ids, key=note_ids.get)
+                _read_note(item) for item in sorted(items.values(), key=lambda i: i["date"])
             ]
             return json.dumps(
                 {"count": len(notes), "notes": notes}, indent=2, ensure_ascii=False
@@ -551,6 +604,7 @@ def register_tools(app):
         tracker = WriteTracker("create_calendar_note", "Error creating calendar note")
         try:
             _validate_date(date)
+            _require_text(title, "title must not be empty")
             tracker.sending()
             note = garmin_client.create_calendar_note(date, title, text)
             tracker.committed()
@@ -587,6 +641,12 @@ def register_tools(app):
             for key, value in (("date", date), ("noteName", title), ("content", text)):
                 if value is not None:
                     note[key] = value
+            _require_text(
+                note.get("noteName"),
+                "title must not be empty"
+                if title is not None
+                else f"Note {note_id} has no title and cannot be saved without one; pass title too",
+            )
             tracker.sending()
             garmin_client.update_calendar_note(
                 note_id, note["date"], note["noteName"], note.get("content") or ""

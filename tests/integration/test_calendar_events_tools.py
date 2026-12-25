@@ -529,12 +529,44 @@ async def test_create_event(edit_app, mock_garmin_client):
         ({"date": "12.09.2027"}, "expected YYYY-MM-DD"),
         ({"start_time": "09:00"}, "must be set together"),
         ({"start_time": "9am", "time_zone": "Europe/Vilnius"}, "expected HH:MM"),
+        ({"start_time": "09:00", "time_zone": "Vilnius"}, "expected an IANA timezone"),
+        ({"name": " "}, "name must not be empty"),
     ],
 )
 async def test_create_event_rejects_bad_input(edit_app, mock_garmin_client, extra, message):
     args = {"name": "Half", "date": "2027-09-12", "sport": "running", **extra}
-    assert message in await _text(edit_app, "create_calendar_event", args)
+    result = json.loads(await _text(edit_app, "create_calendar_event", args))
+    assert message in result["message"]
+    assert result["write_committed"] is False
     mock_garmin_client.create_calendar_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"start_time": ""}, "expected HH:MM"),
+        ({"time_zone": ""}, "expected an IANA timezone"),
+        ({"name": ""}, "name must not be empty"),
+    ],
+)
+async def test_update_event_rejects_blank_fields(edit_app, mock_garmin_client, change, message):
+    result = json.loads(await _text(edit_app, "update_calendar_event", {"event_id": 5, **change}))
+    assert message in result["message"]
+    mock_garmin_client.update_calendar_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_events_with_the_same_title_and_date_are_both_listed(edit_app, mock_garmin_client):
+    """Private events have no UUID, so duplicates differ only by ID."""
+    items = [
+        {"itemType": "event", "id": id_, "title": "Half", "date": "2027-09-12"}
+        for id_ in (5, 6, 5)
+    ]
+    mock_garmin_client.get_scheduled_workouts.return_value = {"calendarItems": items}
+    args = {"start_date": "2027-09-01", "end_date": "2027-09-30"}
+    data = json.loads(await _text(edit_app, "get_calendar_events", args))
+    assert [event["event_id"] for event in data["events"]] == [5, 6]
 
 
 @pytest.mark.asyncio
@@ -589,6 +621,62 @@ async def test_get_notes(edit_app, mock_garmin_client):
     assert data["notes"] == [
         {"note_id": 3, "date": "2027-09-11", "title": "Travel", "text": "no run"}
     ]
+
+
+@pytest.mark.asyncio
+async def test_get_notes_lists_a_note_it_cannot_read(edit_app, mock_garmin_client):
+    def fetch(path):
+        if path.endswith("/4"):
+            raise RuntimeError("API Error 429")
+        return dict(STORED_NOTE)
+
+    mock_garmin_client.connectapi.side_effect = fetch
+    items = [
+        {"itemType": "note", "id": 3, "date": "2027-09-11", "title": "Travel"},
+        {"itemType": "note", "id": 4, "date": "2027-09-12", "title": "Massage"},
+    ]
+    mock_garmin_client.get_scheduled_workouts.return_value = {"calendarItems": items}
+    args = {"start_date": "2027-09-01", "end_date": "2027-09-15"}
+    data = json.loads(await _text(edit_app, "get_calendar_notes", args))
+    assert data["count"] == 2
+    assert data["notes"][0]["text"] == "no run"
+    unread = data["notes"][1]
+    assert (unread["note_id"], unread["date"], unread["title"]) == (4, "2027-09-12", "Massage")
+    assert "API Error 429" in unread["error"]
+
+
+@pytest.mark.asyncio
+async def test_get_notes_limits_the_date_range(edit_app, mock_garmin_client):
+    args = {"start_date": "2020-01-01", "end_date": "2027-01-01"}
+    assert "Maximum is 366 days" in await _text(edit_app, "get_calendar_notes", args)
+    mock_garmin_client.get_scheduled_workouts.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool, args, stored_title, message",
+    [
+        (
+            "create_calendar_note",
+            {"date": "2027-09-11", "title": " "},
+            "Travel",
+            "title must not be empty",
+        ),
+        ("update_calendar_note", {"note_id": 3, "title": ""}, "Travel", "title must not be empty"),
+        ("update_calendar_note", {"note_id": 3, "text": "new"}, None, "Note 3 has no title"),
+    ],
+)
+async def test_note_without_a_title_is_not_sent(
+    edit_app, mock_garmin_client, tool, args, stored_title, message
+):
+    mock_garmin_client.connectapi.side_effect = lambda _path: {
+        **STORED_NOTE,
+        "noteName": stored_title,
+    }
+    result = json.loads(await _text(edit_app, tool, args))
+    assert message in result["message"]
+    assert result["write_committed"] is False
+    getattr(mock_garmin_client, tool).assert_not_called()
 
 
 @pytest.mark.asyncio
