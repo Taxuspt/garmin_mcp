@@ -6,7 +6,7 @@ import math
 import datetime
 from typing import Any, Dict, List, Optional, Union
 
-from garmin_mcp.local_time import resolve_local_time
+from garmin_mcp.local_time import resolve_local_time, user_timezone
 from garmin_mcp.write_errors import WriteTracker
 
 # The garmin_client will be set by the main file
@@ -17,6 +17,28 @@ def configure(client):
     """Configure the module with the Garmin client instance"""
     global garmin_client
     garmin_client = client
+
+
+def _hydration_wall_time(timestamp: str, cdate: str) -> str:
+    """Convert a timestamp with a UTC offset to the user's local wall time.
+
+    Garmin stores only a local time for hydration, and garminconnect drops the
+    offset without converting. A timestamp without an offset is already local.
+    """
+    try:
+        taken_at = datetime.datetime.fromisoformat(timestamp)
+    except ValueError:
+        return timestamp  # garminconnect reports the bad format
+    if taken_at.tzinfo is None:
+        return timestamp
+
+    local = taken_at.astimezone(user_timezone() or garmin_client.now().tzinfo)
+    if local.date().isoformat() != cdate:
+        raise ValueError(
+            f"timestamp {timestamp} is {local.isoformat()} in the user's time "
+            f"zone, which is not on cdate {cdate}: use the local date"
+        )
+    return local.replace(tzinfo=None).isoformat(timespec="milliseconds")
 
 
 def register_tools(app):
@@ -146,12 +168,16 @@ def register_tools(app):
         
         Args:
             value_in_ml: Amount of liquid in milliliters
-            cdate: Date in YYYY-MM-DD format
-            timestamp: Timestamp in YYYY-MM-DDThh:mm:ss.sss format
+            cdate: The user's local date, in YYYY-MM-DD format
+            timestamp: Timestamp in YYYY-MM-DDThh:mm:ss.sss format, with an
+                optional UTC offset. Without an offset it is the user's local
+                time. With one, it is converted to GARMIN_TZ if set, otherwise
+                to the Garmin profile's time zone.
         """
         tracker = WriteTracker("add_hydration_data", "Error adding hydration data")
         try:
             send = garmin_client.add_hydration_data  # waits for the login
+            timestamp = _hydration_wall_time(timestamp, cdate)
             tracker.sending()
             result = send(
                 value_in_ml=value_in_ml,
