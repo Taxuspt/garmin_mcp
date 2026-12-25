@@ -6,7 +6,8 @@ import re
 import sys
 import datetime
 from garmin_mcp.workout_analysis import analyze_workout
-from typing import Any, Dict, List, Optional, Union
+from garmin_mcp.write_errors import WriteTracker
+from typing import Any, Dict, List, Literal, Optional, Union
 
 _DATE_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
 
@@ -424,6 +425,37 @@ def _validate_target_type_steps(workout_data: dict) -> None:
         for step_index, step in enumerate(segment.get('workoutSteps', [])):
             path = f"workoutSegments[{segment_index}].workoutSteps[{step_index}]"
             _validate_target_type_step(step, path)
+
+
+def _require_positive_id(value: int, field: str) -> None:
+    if value <= 0:
+        raise ValueError(f"Invalid {field} {value}: expected a positive number")
+
+
+def _validate_repeat_iterations(workout_data: dict) -> None:
+    """Reject repeat groups whose two iteration counts disagree.
+
+    Garmin stores the count of an iterations group in both numberOfIterations
+    and endConditionValue, so editing only one of them is ambiguous.
+    """
+    for step, path in _iter_workout_steps(workout_data):
+        end_condition = step.get('endCondition')
+        if (
+            step.get('type') != 'RepeatGroupDTO'
+            or not isinstance(end_condition, dict)
+            or 'iterations' not in (
+                end_condition.get('conditionTypeKey'),
+                END_CONDITION_TYPE_KEYS.get(end_condition.get('conditionTypeId')),
+            )
+        ):
+            continue
+        iterations = step.get('numberOfIterations')
+        value = step.get('endConditionValue')
+        if None not in (iterations, value) and iterations != value:
+            raise ValueError(
+                f"{path} has numberOfIterations {iterations} but endConditionValue "
+                f"{value}; set both to the same count"
+            )
 
 
 def _curate_workout_summary(workout: dict) -> dict:
@@ -933,6 +965,28 @@ def _get_garmin_coach_workouts(calendar_date: str) -> str:
         {key: value for key, value in curated.items() if value is not None},
         indent=2,
     )
+
+
+def _scheduled_training_plans() -> List[Dict[str, Any]]:
+    """Return the user's scheduled plans, asking for as many as the web app does."""
+    result = garmin_client.get_training_plans(limit=50) or {}
+    return result.get("trainingPlanList") or []
+
+
+def _curate_training_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
+    """Curate a catalogue or scheduled training plan."""
+    curated = {
+        "plan_id": plan.get("trainingPlanId"),
+        "name": plan.get("name"),
+        "description": plan.get("description"),
+        "goal": (plan.get("trainingSubType") or {}).get("subTypeKey"),
+        "level": (plan.get("trainingLevel") or {}).get("levelKey"),
+        "weeks": plan.get("durationInWeeks"),
+        "workouts_per_week": plan.get("avgWeeklyWorkouts"),
+        "start_date": (plan.get("startDate") or "")[:10] or None,
+        "end_date": (plan.get("endDate") or "")[:10] or None,
+    }
+    return {key: value for key, value in curated.items() if value is not None}
 
 
 def register_tools(app):
@@ -1846,5 +1900,190 @@ def register_tools(app):
             "failed": total - succeeded,
             "results": results
         }, indent=2)
+
+    @app.tool()
+    async def update_workout(workout_id: int, workout_data: dict) -> str:
+        """Replace a workout in the library, keeping its ID and calendar dates
+
+        Garmin replaces the whole workout, so start from
+        get_workout_by_id(workout_id, raw=true), change what is needed and send
+        all of it back. The format rules of upload_workout apply.
+
+        Args:
+            workout_id: ID of the workout to change (from get_workouts)
+            workout_data: The complete workout in Garmin's JSON format
+        """
+        tracker = WriteTracker("update_workout", "Error updating workout")
+        try:
+            _require_positive_id(workout_id, "workout_id")
+            if not workout_data.get("workoutSegments"):
+                raise ValueError(
+                    "workout_data must be the complete workout, including workoutSegments"
+                )
+            # garminconnect overwrites workoutId in the data with workout_id.
+            data_id = workout_data.get("workoutId")
+            if data_id is not None and str(data_id) != str(workout_id):
+                raise ValueError(
+                    f"workout_data is workout {data_id}, not {workout_id}; "
+                    "use copy_workout to make a new workout from it"
+                )
+            _normalize_workout_steps(workout_data)
+            _validate_end_condition_steps(workout_data)
+            _validate_target_type_steps(workout_data)
+            _validate_repeat_iterations(workout_data)
+            tracker.sending()
+            garmin_client.update_workout(workout_id, workout_data)
+            tracker.committed()
+            return json.dumps(
+                {
+                    "status": "success",
+                    "workout_id": workout_id,
+                    "name": workout_data.get("workoutName"),
+                },
+                indent=2,
+            )
+        except Exception as e:
+            return tracker.error(e)
+
+    @app.tool()
+    async def copy_workout(workout_id: int, name: str) -> str:
+        """Copy a workout in the library under a new name
+
+        Args:
+            workout_id: ID of the workout to copy (from get_workouts)
+            name: Name of the copy
+        """
+        tracker = WriteTracker("copy_workout", "Error copying workout")
+        try:
+            _require_positive_id(workout_id, "workout_id")
+            if not name.strip():
+                raise ValueError("name must not be empty")
+            tracker.sending()
+            copy = garmin_client.copy_workout(workout_id, name)
+            tracker.committed()
+            return json.dumps(
+                {
+                    "status": "success",
+                    "workout_id": copy.get("workoutId"),
+                    "name": copy.get("workoutName"),
+                },
+                indent=2,
+            )
+        except Exception as e:
+            return tracker.error(e)
+
+    @app.tool()
+    async def search_training_plans(
+        goal: Optional[Literal["5k", "10k", "HalfMarathon", "Marathon", "RunningOther"]] = None,
+    ) -> str:
+        """Find Garmin's ready-made running plans for schedule_training_plan
+
+        Adaptive Garmin Coach plans are not listed, because they can only be
+        started in Garmin Connect.
+
+        Args:
+            goal: Only plans for this goal (default: all)
+        """
+        try:
+            filters = {"categories": "STATIC", "types": "Running"}
+            if goal:
+                filters["subTypes"] = goal
+            limit = 100
+            result = garmin_client.search_training_plans(1, limit, **filters) or {}
+            plans = [_curate_training_plan(p) for p in result.get("trainingPlanList") or []]
+            found = {"count": len(plans), "plans": plans}
+            if len(plans) >= limit:
+                found["note"] = f"Only the first {limit} plans are shown; set goal to narrow them."
+            return json.dumps(found, indent=2)
+        except Exception as e:
+            return f"Error searching training plans: {str(e)}"
+
+    @app.tool()
+    async def get_training_plans() -> str:
+        """Get the training plans the user has scheduled, with their dates"""
+        try:
+            plans = [_curate_training_plan(p) for p in _scheduled_training_plans()]
+            return json.dumps({"count": len(plans), "plans": plans}, indent=2)
+        except Exception as e:
+            return f"Error retrieving training plans: {str(e)}"
+
+    @app.tool()
+    async def schedule_training_plan(plan_id: int, start_date: str) -> str:
+        """Put a ready-made training plan on the calendar
+
+        Adds every workout of the plan to the calendar, usually several a week
+        for months. delete_training_plan removes them all again.
+
+        Args:
+            plan_id: ID of the plan (from search_training_plans)
+            start_date: First day of the plan in YYYY-MM-DD format
+        """
+        tracker = WriteTracker(
+            "schedule_training_plan",
+            "Error scheduling training plan",
+            check_with="get_training_plans",
+        )
+        try:
+            _validate_date(start_date)
+            _require_positive_id(plan_id, "plan_id")
+            tracker.sending()
+            # Garmin schedules the plan on a GET. The library's own method goes
+            # through its connectapi(), which retries a GET after a timeout or
+            # 5xx and could schedule the plan again, so send it once here.
+            plan = garmin_client.client.request(
+                "GET",
+                "connectapi",
+                f"/trainingplan-service/trainingplan/schedule/{plan_id}",
+                params={"startDate": start_date},
+            ).json()
+            tracker.committed()
+            return json.dumps(
+                {"status": "success", "plan": _curate_training_plan(plan)}, indent=2
+            )
+        except Exception as e:
+            return tracker.error(e)
+
+    @app.tool()
+    async def delete_training_plan(plan_id: int, confirm: bool = False) -> str:
+        """Remove a scheduled training plan and its workouts from the calendar
+
+        This cannot be undone. Call once with confirm=false (the default) to
+        preview the plan, then call again with confirm=true to delete it.
+
+        Args:
+            plan_id: ID of the scheduled plan (from get_training_plans), not the
+                ID from search_training_plans
+            confirm: Must be true to actually delete. Default false returns a preview.
+        """
+        tracker = WriteTracker("delete_training_plan", "Error deleting training plan")
+        try:
+            plan = next(
+                (
+                    _curate_training_plan(p)
+                    for p in _scheduled_training_plans()
+                    if p.get("trainingPlanId") == plan_id
+                ),
+                None,
+            )
+            if plan is None:
+                raise ValueError(f"No scheduled training plan with ID {plan_id}")
+            if not confirm:
+                return json.dumps(
+                    {
+                        "status": "needs_confirmation",
+                        "plan": plan,
+                        "message": (
+                            "This removes the plan and its workouts from the calendar "
+                            "and cannot be undone. Call again with confirm=true to proceed."
+                        ),
+                    },
+                    indent=2,
+                )
+            tracker.sending()
+            garmin_client.delete_training_plan(plan_id)
+            tracker.committed()
+            return json.dumps({"status": "success", "deleted": plan}, indent=2)
+        except Exception as e:
+            return tracker.error(e)
 
     return app
