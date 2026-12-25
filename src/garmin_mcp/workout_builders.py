@@ -886,14 +886,14 @@ def register_tools(app):
         # Imported here (not at module top) to avoid any import-time ordering
         # surprises between sibling modules. Both modules share the same
         # garmin_client instance via configure() in __main__.
-        from garmin_mcp.workouts import _is_already_scheduled, _validate_date
+        from garmin_mcp.workouts import _check_already_scheduled, _validate_date
 
         results = []
         for item in week:
             calendar_date = item.get("date")
             workout_id = item.get("workout_id")
 
-            # Validate here: _is_already_scheduled swallows a bad date, which
+            # Validate here: _check_already_scheduled swallows a bad date, which
             # would then be POSTed to Garmin as-is.
             try:
                 _validate_date(calendar_date, "date")
@@ -925,7 +925,10 @@ def register_tools(app):
             # calendar, and losing their results invites a retry that
             # double-books them.
             try:
-                if _is_already_scheduled(workout_id, calendar_date):
+                already_scheduled, check_warning = _check_already_scheduled(
+                    workout_id, calendar_date
+                )
+                if already_scheduled:
                     results.append({
                         "date": calendar_date,
                         "workout_id": workout_id,
@@ -951,6 +954,8 @@ def register_tools(app):
                         schedule_data = None
                     if isinstance(schedule_data, dict) and schedule_data.get("workoutScheduleId") is not None:
                         entry["scheduled_workout_id"] = schedule_data["workoutScheduleId"]
+                    if check_warning:
+                        entry["warning"] = check_warning
                     results.append(entry)
                 else:
                     results.append({
