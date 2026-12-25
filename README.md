@@ -39,7 +39,7 @@ This MCP server registers **163 tools** across 16 functional modules using [pyth
 - ✅ Women's Health (3 tools)
 - ✅ User Profile (6 tools)
 - ✅ High-Level Workout Builders (8 tools) - preview, create and schedule workouts without writing JSON
-- ✅ Courses (5 tools) - list / get details / upload GPX as course / download GPX / delete course
+- ✅ Courses (6 tools) - list / get details / upload GPX as course / download GPX / delete course / set course privacy (public/private)
 - ✅ Activity Analysis (4 tools) - FIT file parsing, resampled FIT streams, Power Duration Curve; requires power meter and/or Di2
 - ✅ Activity File Downloads (2 tools) - download activity files in FIT, GPX, TCX, or CSV format
 - ✅ Data Management (3 tools) - upload body composition, hydration, and blood pressure
@@ -170,7 +170,7 @@ stops the server at startup with the list of known profiles.
 |---|---:|---|
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 53 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends |
-| `activities` | 42 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
+| `activities` | 43 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
 | `workouts` | 29 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
 | `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |

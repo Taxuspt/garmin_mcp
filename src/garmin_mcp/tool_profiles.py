@@ -139,6 +139,7 @@ ACTIVITIES_TOOLS = CORE_TOOLS | frozenset(
         "download_course_gpx",
         "get_course_details",
         "get_courses",
+        "set_course_privacy",
         "upload_course",
     }
 )

@@ -1,8 +1,9 @@
 """
 Integration tests for the courses module MCP tools.
 
-Covers get_courses, get_course_details, download_course_gpx, upload_course, and delete_course
-using FastMCP integration with a mocked Garmin client. No real Garmin account or network access is used.
+Covers get_courses, get_course_details, download_course_gpx, upload_course,
+delete_course, and set_course_privacy using FastMCP integration with a mocked
+Garmin client. No real Garmin account or network access is used.
 """
 import json
 import os
@@ -638,6 +639,158 @@ async def test_delete_course_error_is_caught(app_with_courses, mock_garmin_clien
     )
 
     assert "Error deleting course" in _result_text(result)
+
+
+# --- set_course_privacy ---------------------------------------------------
+
+
+def _course_record(rule_pk):
+    return {
+        "courseId": 555,
+        "courseName": "River Loop",
+        "rulePK": rule_pk,
+        "distanceMeter": 10250.5,
+        "geoPoints": [{"latitude": 40.0, "longitude": -105.0}],
+        "coursePoints": [{"name": "Aid station"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_success_checks_put_body(
+    app_with_courses, mock_garmin_client
+):
+    """A confirmed change PUTs the full record back with only rulePK changed."""
+    mock_garmin_client.client.domain = "garmin.com"
+    mock_garmin_client.client.connectapi.side_effect = [
+        _course_record(2),
+        _course_record(1),
+    ]
+
+    result = await app_with_courses.call_tool(
+        "set_course_privacy",
+        {"course_id": 555, "visibility": "public", "confirm": True},
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["status"] == "success"
+    assert data["visibility_before"] == "private"
+    assert data["visibility"] == "public"
+    assert data["rule_pk"] == 1
+    assert data["waypoints_count"] == 1
+    mock_garmin_client.client.put.assert_called_once()
+    put_call = mock_garmin_client.client.put.call_args
+    assert put_call.args == ("connectapi", "/course-service/course/555")
+    assert put_call.kwargs["api"] is True
+    body = put_call.kwargs["json"]
+    assert body["rulePK"] == 1
+    # Track and course points survive the write-back untouched.
+    assert body["geoPoints"] == [{"latitude": 40.0, "longitude": -105.0}]
+    assert body["coursePoints"] == [{"name": "Aid station"}]
+    assert body["courseName"] == "River Loop"
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_public_needs_confirmation(
+    app_with_courses, mock_garmin_client
+):
+    """Going public without confirm=true previews and writes nothing."""
+    mock_garmin_client.client.connectapi.return_value = _course_record(2)
+
+    result = await app_with_courses.call_tool(
+        "set_course_privacy", {"course_id": 555, "visibility": "public"}
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["status"] == "needs_confirmation"
+    assert data["visibility_before"] == "private"
+    assert data["visibility_requested"] == "public"
+    mock_garmin_client.client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_already_requested_visibility(
+    app_with_courses, mock_garmin_client
+):
+    """Already private: success with no write."""
+    mock_garmin_client.client.connectapi.return_value = _course_record(2)
+
+    result = await app_with_courses.call_tool(
+        "set_course_privacy", {"course_id": 555, "visibility": "private"}
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["status"] == "success"
+    assert data["visibility"] == "private"
+    assert "already private" in data["message"]
+    mock_garmin_client.client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_unknown_visibility(
+    app_with_courses, mock_garmin_client
+):
+    """Unknown values (including untested "group") are rejected up front."""
+    for visibility in ("friends", "group"):
+        result = await app_with_courses.call_tool(
+            "set_course_privacy", {"course_id": 555, "visibility": visibility}
+        )
+        text = _result_text(result)
+        assert f"unknown visibility '{visibility}'" in text
+        assert "Supported: public, private." in text
+    mock_garmin_client.client.connectapi.assert_not_called()
+    mock_garmin_client.client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_course_not_found(
+    app_with_courses, mock_garmin_client
+):
+    """An empty record means the course does not exist."""
+    mock_garmin_client.client.connectapi.return_value = {}
+
+    result = await app_with_courses.call_tool(
+        "set_course_privacy", {"course_id": 999, "visibility": "private"}
+    )
+
+    assert "course 999 not found" in _result_text(result)
+    mock_garmin_client.client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_read_back_mismatch(
+    app_with_courses, mock_garmin_client
+):
+    """If the read-back rulePK did not change, report an error, not success."""
+    mock_garmin_client.client.connectapi.side_effect = [
+        _course_record(1),
+        _course_record(1),
+    ]
+
+    result = await app_with_courses.call_tool(
+        "set_course_privacy", {"course_id": 555, "visibility": "private"}
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["status"] == "error"
+    assert data["visibility_requested"] == "private"
+    assert data["rule_pk_before"] == 1
+    assert data["rule_pk_after"] == 1
+    mock_garmin_client.client.put.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_api_error_is_caught(
+    app_with_courses, mock_garmin_client
+):
+    """A client error is surfaced as a clean message, not a traceback."""
+    mock_garmin_client.client.connectapi.side_effect = Exception("boom")
+
+    result = await app_with_courses.call_tool(
+        "set_course_privacy", {"course_id": 555, "visibility": "private"}
+    )
+
+    assert "Error setting course privacy: boom" in _result_text(result)
+    mock_garmin_client.client.put.assert_not_called()
 
 
 # --- pure helpers ---------------------------------------------------------
