@@ -5,6 +5,8 @@ import json
 import datetime
 from typing import Any, Dict, List, Optional, Union
 
+from garmin_mcp.local_time import read_timezone
+
 # The garmin_client will be set by the main file
 garmin_client = None
 
@@ -267,9 +269,9 @@ def _collect_recovery_time(
 
     if now is None:
         now = datetime.datetime.now(datetime.timezone.utc)
-    # The tool's default date is server-local today. A current estimate from
+    # The tool's default date is the user's local today. A current estimate from
     # recent activities cannot establish the recovery clock on another day.
-    is_today = date_str == now.astimezone().date().isoformat()
+    is_today = date_str == now.astimezone(read_timezone()).date().isoformat()
     if is_today:
         curated = _recovery_from_recent_activities(client, now, source_errors)
         if curated:
@@ -627,6 +629,9 @@ def register_tools(app):
         and null values rather than zeros, so a missing day never silently
         enters an average as zero.
 
+        The current date is determined by GARMIN_TZ if set, otherwise by the
+        server's local time zone.
+
         Maximum range: 28 days per call (Garmin's own limit for this endpoint).
 
         Args:
@@ -662,7 +667,7 @@ def register_tools(app):
             for entry in (steps_resp or {}).get("values") or []
         }
 
-        today = datetime.date.today().isoformat()
+        today = datetime.datetime.now(read_timezone()).date().isoformat()
         daily = []
         current = start
         while current <= end:
@@ -771,7 +776,8 @@ def register_tools(app):
         - Body composition: only scale readings with both weight and body-fat
           percentage are used (skips weight-only manual entries).
 
-        The current date is determined by the server's local time zone.
+        The current date is determined by GARMIN_TZ if set, otherwise by the
+        server's local time zone.
 
         Needs at least 2 qualifying body-composition readings to derive a
         trend, and to pass the span/leverage gate above to derive a TDEE from
@@ -807,7 +813,7 @@ def register_tools(app):
         except Exception as e:
             return f"Error retrieving energy balance data: {str(e)}"
 
-        today_date = datetime.date.today()
+        today_date = datetime.datetime.now(read_timezone()).date()
         today = today_date.isoformat()
 
         logged_days = [
@@ -1824,15 +1830,16 @@ def register_tools(app):
         timestamp when available), not a live countdown. remaining_hours_at_snapshot
         retains the same value explicitly. For today only, when snapshots are
         absent, the tool estimates remaining recovery by decaying recent activity
-        assignments and reports the estimate's as_of time. Today uses the server's
-        local date. Request failures are reported as errors, or source_errors when
-        another source supplies usable data.
+        assignments and reports the estimate's as_of time. Today uses GARMIN_TZ
+        if set, otherwise the server's local date. Request failures are reported
+        as errors, or source_errors when another source supplies usable data.
 
         Args:
             date: Date in YYYY-MM-DD format. Defaults to today.
         """
         try:
-            date = (date or "").strip() or datetime.date.today().isoformat()
+            today = datetime.datetime.now(read_timezone()).date()
+            date = (date or "").strip() or today.isoformat()
             datetime.datetime.strptime(date, "%Y-%m-%d")
         except ValueError:
             return f"Invalid date {date!r}. Use YYYY-MM-DD."
