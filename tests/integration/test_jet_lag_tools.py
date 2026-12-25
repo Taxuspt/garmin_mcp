@@ -27,7 +27,13 @@ TRIP = {
     "tripId": 7,
     "startDate": "2026-10-20",
     "endDate": "2026-10-30",
-    "flights": [{"flightId": 70, "originLocation": "Vilnius, Lithuania"}],
+    "flights": [
+        {
+            "flightId": 70,
+            "originLocation": "Vilnius, Lithuania",
+            "destinationLocation": "Tokyo, Japan",
+        }
+    ],
 }
 
 
@@ -105,11 +111,34 @@ async def test_add_trip_resolves_offsets_and_dates(app, mock_garmin_client):
         ([{**OUTBOUND, "departure": "2026-10-20T10:00+03:00"}], "without a UTC offset"),
         ([{**OUTBOUND, "arrival": "2026-10-20T11:00"}], "arrives before it departs"),
         ([RETURN, OUTBOUND], "departs before the previous flight arrives"),
+        ([{**OUTBOUND, "origin": " "}], "flights[0].origin must not be empty"),
+        ([{**OUTBOUND, "destination": ""}], "flights[0].destination must not be empty"),
+        ([{**OUTBOUND, "destination_timezone": "+15:00"}], "between -12:00 and +14:00"),
     ],
 )
 async def test_add_trip_rejects_bad_flights(app, mock_garmin_client, flights, message):
-    assert message in await _call(app, "add_jet_lag_trip", {"flights": flights})
+    result = json.loads(await _call(app, "add_jet_lag_trip", {"flights": flights}))
+    assert message in result["message"]
+    assert result["write_committed"] is False
     mock_garmin_client.add_jetlag_trip.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_add_trip_that_lands_on_an_earlier_date(app, mock_garmin_client):
+    """An eastbound flight over the date line arrives the local day before."""
+    mock_garmin_client.add_jetlag_trip.return_value = TRIP
+    flight = {
+        "origin": "Tokyo, Japan",
+        "origin_timezone": "Asia/Tokyo",
+        "departure": "2026-10-21T00:05",
+        "destination": "Los Angeles, USA",
+        "destination_timezone": "America/Los_Angeles",
+        "arrival": "2026-10-20T18:00",
+    }
+    result = json.loads(await _call(app, "add_jet_lag_trip", {"flights": [flight]}))
+    assert result["status"] == "success"
+    start, end, _ = mock_garmin_client.add_jetlag_trip.call_args.args
+    assert (start, end) == ("2026-10-20", "2026-10-21")
 
 
 @pytest.mark.asyncio
@@ -120,6 +149,72 @@ async def test_update_trip_keeps_flight_ids(app, mock_garmin_client):
     assert trip_id == 7
     assert flights[0]["flightId"] == 70
     assert "flightId" not in flights[1]
+
+
+STORED_FLIGHTS = [
+    {
+        "flightId": 70,
+        "originLocation": "Vilnius, Lithuania",
+        "originTimestamp": "2026-10-20T10:00:00.0",
+        "destinationLocation": "Tokyo, Japan",
+    },
+    {
+        "flightId": 71,
+        "originLocation": "Tokyo, Japan",
+        "originTimestamp": "2026-10-30T11:00:00.0",
+        "destinationLocation": "Vilnius, Lithuania",
+    },
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "flights, expected_ids",
+    [
+        ([RETURN], [71]),  # outbound removed
+        (  # a flight inserted in the middle
+            [
+                OUTBOUND,
+                {
+                    **RETURN,
+                    "departure": "2026-10-25T09:00",
+                    "destination": "Osaka, Japan",
+                    "destination_timezone": "+09:00",
+                    "arrival": "2026-10-25T10:15",
+                },
+                RETURN,
+            ],
+            [70, None, 71],
+        ),
+        (  # the return moved a day later
+            [
+                OUTBOUND,
+                {**RETURN, "departure": "2026-10-31T11:00", "arrival": "2026-10-31T20:00"},
+            ],
+            [70, 71],
+        ),
+    ],
+)
+async def test_update_trip_matches_flight_ids_by_flight(
+    app, mock_garmin_client, flights, expected_ids
+):
+    mock_garmin_client.get_jetlag_trips.return_value = [{**TRIP, "flights": STORED_FLIGHTS}]
+    await _call(app, "update_jet_lag_trip", {"trip_id": 7, "flights": flights})
+    sent = mock_garmin_client.update_jetlag_trip.call_args.args[3]
+    assert [flight.get("flightId") for flight in sent] == expected_ids
+
+
+@pytest.mark.asyncio
+async def test_update_trip_does_not_depend_on_a_read_back(app, mock_garmin_client):
+    """Only the lookup before the update may read; a later read could fail."""
+    mock_garmin_client.get_jetlag_trips.side_effect = [[TRIP], RuntimeError("read-back failed")]
+    result = json.loads(
+        await _call(app, "update_jet_lag_trip", {"trip_id": 7, "flights": [OUTBOUND]})
+    )
+    assert result["status"] == "success"
+    assert result["trip"]["trip_id"] == 7
+    assert result["trip"]["end_date"] == "2026-10-21"
+    assert result["trip"]["flights"][0]["destination"] == "Tokyo, Japan"
 
 
 @pytest.mark.asyncio

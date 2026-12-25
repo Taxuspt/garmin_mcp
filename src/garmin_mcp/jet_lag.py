@@ -40,9 +40,13 @@ _GUIDANCE = {
 
 _TIMEZONE_HELP = "IANA timezone such as 'Europe/Vilnius', or a UTC offset such as '+02:00'"
 
+# The offsets garminconnect accepts.
+_MIN_OFFSET = timedelta(hours=-12)
+_MAX_OFFSET = timedelta(hours=14)
+
 
 class Flight(TypedDict):
-    """One flight of a trip. All times are local to the place."""
+    """One flight leg of a trip. All times are local to the place."""
 
     origin: Annotated[str, Field(description="Departure city, e.g. 'Vilnius, Lithuania'")]
     origin_timezone: Annotated[str, Field(description=_TIMEZONE_HELP)]
@@ -65,6 +69,13 @@ def _local_time(value: str, field: str) -> datetime:
     return parsed
 
 
+def _city(value: str, field: str) -> str:
+    city = value.strip()
+    if not city:
+        raise ValueError(f"{field} must not be empty")
+    return city
+
+
 def _utc_offset(timezone: str, when: datetime, field: str) -> timedelta:
     """UTC offset of an IANA timezone (or a literal offset) at a local time."""
     timezone = timezone.strip()
@@ -73,10 +84,13 @@ def _utc_offset(timezone: str, when: datetime, field: str) -> timedelta:
             zone = datetime.strptime(timezone, "%z").tzinfo
         else:
             zone = ZoneInfo(timezone)
-        return when.replace(tzinfo=zone).utcoffset()
+        offset = when.replace(tzinfo=zone).utcoffset()
     except (ValueError, OSError, KeyError):
         # ZoneInfoNotFoundError is a KeyError; a directory name is an OSError.
         raise ValueError(f"{field} must be an {_TIMEZONE_HELP}, got {timezone!r}") from None
+    if not _MIN_OFFSET <= offset <= _MAX_OFFSET:
+        raise ValueError(f"{field} must be between -12:00 and +14:00, got {timezone!r}")
+    return offset
 
 
 def _format_offset(offset: timedelta) -> str:
@@ -110,10 +124,10 @@ def _build_flights(flights: List[Flight]) -> List[Dict[str, Any]]:
         previous_arrival = arrival_utc
         result.append(
             {
-                "originLocation": flight["origin"],
+                "originLocation": _city(flight["origin"], f"{name}.origin"),
                 "originTimezone": _format_offset(origin_offset),
                 "originTimestamp": departure.strftime("%Y-%m-%dT%H:%M:%S.00"),
-                "destinationLocation": flight["destination"],
+                "destinationLocation": _city(flight["destination"], f"{name}.destination"),
                 "destinationTimezone": _format_offset(destination_offset),
                 "destinationTimestamp": arrival.strftime("%Y-%m-%dT%H:%M:%S.00"),
             }
@@ -122,8 +136,47 @@ def _build_flights(flights: List[Flight]) -> List[Dict[str, Any]]:
 
 
 def _trip_dates(flights: List[Dict[str, Any]]) -> tuple:
-    """First departure and last arrival date, as Garmin Connect's own form does."""
-    return flights[0]["originTimestamp"][:10], flights[-1]["destinationTimestamp"][:10]
+    """Earliest and latest local date of the trip.
+
+    Not simply the first departure and the last arrival: a flight east across
+    the date line can land on an earlier local date than it left, and
+    garminconnect refuses a start date after the end date.
+    """
+    dates = [
+        flight[key][:10]
+        for flight in flights
+        for key in ("originTimestamp", "destinationTimestamp")
+    ]
+    return min(dates), max(dates)
+
+
+def _keep_flight_ids(flights: List[Dict[str, Any]], existing: List[Dict[str, Any]]) -> None:
+    """Copy each stored flight's flightId to the same flight in the new list.
+
+    A flight is the same when its cities and departure match, or else its
+    cities alone, so a flight can move in time without losing its ID. A flight
+    that matches nothing stays without an ID and Garmin creates it.
+    """
+
+    def route(flight):
+        return tuple(
+            str(flight.get(key) or "").strip().casefold()
+            for key in ("originLocation", "destinationLocation")
+        )
+
+    def route_and_departure(flight):
+        # To the minute, because the stored seconds can be formatted differently.
+        return route(flight), str(flight.get("originTimestamp") or "")[:16]
+
+    remaining = [flight for flight in existing if flight.get("flightId") is not None]
+    for identity in (route_and_departure, route):
+        for flight in flights:
+            if "flightId" in flight:
+                continue
+            match = next((old for old in remaining if identity(old) == identity(flight)), None)
+            if match is not None:
+                flight["flightId"] = match["flightId"]
+                remaining.remove(match)
 
 
 def _curate_status(status: Dict[str, Any]) -> Dict[str, Any]:
@@ -218,13 +271,12 @@ def register_tools(app):
     async def add_jet_lag_trip(flights: List[Flight]) -> str:
         """Add a trip to Garmin's Jet Lag Adviser.
 
-        The guidance is about the destinations, so enter a connecting journey
-        as one flight from the first city to the last. Include the return
-        flight in the same trip. Garmin refuses a trip whose dates overlap
-        another one; change that trip with update_jet_lag_trip instead.
+        Each flight is one leg, so enter a connection as two flights. Include
+        the return flight in the same trip. Garmin refuses a trip whose dates
+        overlap another one; change that trip with update_jet_lag_trip instead.
 
         Args:
-            flights: The trip's flights in order, usually outbound and return.
+            flights: Every flight leg of the trip in order, outbound and return.
         """
         tracker = WriteTracker("add_jet_lag_trip", "Error adding jet lag trip")
         try:
@@ -253,16 +305,18 @@ def register_tools(app):
             payload = _build_flights(flights)
             start_date, end_date = _trip_dates(payload)
             # Garmin updates a flight in place when its flightId is kept.
-            existing = _find_trip(trip_id).get("flights") or []
-            for flight, old in zip(payload, existing):
-                if old.get("flightId") is not None:
-                    flight["flightId"] = old["flightId"]
+            _keep_flight_ids(payload, _find_trip(trip_id).get("flights") or [])
             tracker.sending()
             garmin_client.update_jetlag_trip(trip_id, start_date, end_date, payload)
             tracker.committed()
-            return json.dumps(
-                {"status": "success", "trip": _curate_trip(_find_trip(trip_id))}, indent=2
-            )
+            # Garmin answers with an empty body, so report what was sent.
+            updated = {
+                "tripId": trip_id,
+                "startDate": start_date,
+                "endDate": end_date,
+                "flights": payload,
+            }
+            return json.dumps({"status": "success", "trip": _curate_trip(updated)}, indent=2)
         except Exception as e:
             return tracker.error(e)
 
