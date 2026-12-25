@@ -967,6 +967,12 @@ def _get_garmin_coach_workouts(calendar_date: str) -> str:
     )
 
 
+def _scheduled_training_plans() -> List[Dict[str, Any]]:
+    """Return the user's scheduled plans, asking for as many as the web app does."""
+    result = garmin_client.get_training_plans(limit=50) or {}
+    return result.get("trainingPlanList") or []
+
+
 def _curate_training_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
     """Curate a catalogue or scheduled training plan."""
     curated = {
@@ -1996,8 +2002,7 @@ def register_tools(app):
     async def get_training_plans() -> str:
         """Get the training plans the user has scheduled, with their dates"""
         try:
-            result = garmin_client.get_training_plans() or {}
-            plans = [_curate_training_plan(p) for p in result.get("trainingPlanList") or []]
+            plans = [_curate_training_plan(p) for p in _scheduled_training_plans()]
             return json.dumps({"count": len(plans), "plans": plans}, indent=2)
         except Exception as e:
             return f"Error retrieving training plans: {str(e)}"
@@ -2052,11 +2057,10 @@ def register_tools(app):
         """
         tracker = WriteTracker("delete_training_plan", "Error deleting training plan")
         try:
-            result = garmin_client.get_training_plans() or {}
             plan = next(
                 (
                     _curate_training_plan(p)
-                    for p in result.get("trainingPlanList") or []
+                    for p in _scheduled_training_plans()
                     if p.get("trainingPlanId") == plan_id
                 ),
                 None,

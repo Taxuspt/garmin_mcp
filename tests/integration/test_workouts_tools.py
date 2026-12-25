@@ -3756,6 +3756,14 @@ async def test_schedule_training_plan_is_sent_once(app_with_workouts, http, fail
 
 
 @pytest.mark.asyncio
+async def test_get_training_plans(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.get_training_plans.return_value = {"trainingPlanList": [PLAN]}
+    data = json.loads(await _text(app_with_workouts, "get_training_plans", {}))
+    assert data["plans"][0]["plan_id"] == 48
+    mock_garmin_client.get_training_plans.assert_called_once_with(limit=50)
+
+
+@pytest.mark.asyncio
 async def test_delete_training_plan(app_with_workouts, mock_garmin_client):
     mock_garmin_client.get_training_plans.return_value = {"trainingPlanList": [PLAN]}
     preview = json.loads(await _text(app_with_workouts, "delete_training_plan", {"plan_id": 48}))
