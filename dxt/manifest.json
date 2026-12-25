@@ -344,6 +344,14 @@
       "description": "Get earned badges for user"
     },
     {
+      "name": "get_ecg_recording",
+      "description": "Get one ECG App recording: result, recording parameters, optional waveform"
+    },
+    {
+      "name": "get_ecg_recordings",
+      "description": "List ECG App recordings (rhythm result, average HR) in a date range"
+    },
+    {
       "name": "get_endurance_score",
       "description": "Get endurance score data between dates"
     },
@@ -414,6 +422,10 @@
     {
       "name": "get_lifestyle_logging_data",
       "description": "Get lifestyle logging data for a specific date"
+    },
+    {
+      "name": "get_lifestyle_logging_range",
+      "description": "Get compact lifestyle logging entries for a date range"
     },
     {
       "name": "get_menstrual_calendar_data",
