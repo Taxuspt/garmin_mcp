@@ -388,10 +388,7 @@ def _unreachable_cause(error: BaseException):
     GarminConnectAuthenticationError("Failed to retrieve social profile") from
     the real error, so a DNS failure or a Garmin 5xx only shows up in
     ``__cause__``. Returns None if no link is a network/5xx failure, or if any
-    link looks like a 401/403 rejection. Other 4xx statuses (e.g. a wrapped
-    408) count as unreachable too: they are not a token rejection, so they
-    must not send the user to re-authenticate. 429 is excluded; it has its
-    own rate-limit message.
+    link looks like a 401/403 rejection.
     """
     unreachable = None
     seen = set()
@@ -403,7 +400,7 @@ def _unreachable_cause(error: BaseException):
             return None
         network_error = isinstance(link, _NETWORK_ERRORS)
         server_error = isinstance(link, GarminConnectConnectionError) and (
-            status is None or (status >= 400 and status != 429)
+            status is None or status >= 500
         )
         if unreachable is None and (network_error or server_error):
             unreachable = link
@@ -450,16 +447,8 @@ def describe_token_failure(token_path: str, error: BaseException) -> str:
             f"{info['token_file']} could not be loaded: {info['token_file_error']}. "
             "Run garmin-mcp-auth --force-reauth."
         )
-    # No short-circuit on a top-level GarminConnectConnectionError here:
-    # garminconnect 0.3.21 wrapped a failed profile fetch in one whose top
-    # message dropped the HTTP status ("Login failed: Failed to retrieve
-    # social profile: ..."), so a real 401 rejection was misreported as
-    # "could not reach". On 0.3.22 a 401 profile fetch raises
-    # GarminConnectAuthenticationError("... token rejected (HTTP 401)")
-    # directly, but other statuses still arrive wrapped that way (e.g.
-    # "Login failed: Failed to retrieve social profile: HTTP 408").
-    # _unreachable_cause walks the cause chain and checks the innermost
-    # status, which classifies all of these shapes correctly.
+    if isinstance(error, GarminConnectConnectionError) and not _looks_like_rejection(detail):
+        return f"Could not reach Garmin Connect to check the tokens in {where}: {detail}"
     cause = _unreachable_cause(error)
     if cause is not None:
         cause_text = str(cause).strip()
