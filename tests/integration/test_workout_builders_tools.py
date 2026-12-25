@@ -612,3 +612,26 @@ async def test_schedule_week_warns_when_duplicate_check_fails(
     entry = json.loads(result[0][0].text)["scheduled"][0]
     assert entry["status"] == "scheduled"
     assert "upstream timeout" in entry["warning"]
+
+
+@pytest.mark.asyncio
+async def test_schedule_week_finds_existing_entry_in_calendar(
+        app_with_builders, mock_garmin_client):
+    """An entry missing from GraphQL must not be scheduled twice."""
+    mock_garmin_client.query_garmin_graphql.return_value = {
+        'data': {'workoutScheduleSummariesScalar': []}}
+    mock_garmin_client.get_scheduled_workouts.return_value = {
+        'calendarItems': [{
+            'id': 901,
+            'itemType': 'workout',
+            'date': '2024-01-15',
+            'workoutId': 123456,
+        }],
+    }
+
+    result = await app_with_builders.call_tool(
+        'schedule_week', {'week': [{'date': '2024-01-15', 'workout_id': 123456}]})
+
+    entry = json.loads(result[0][0].text)['scheduled'][0]
+    assert entry['status'] == 'already_scheduled'
+    mock_garmin_client.client.post.assert_not_called()
