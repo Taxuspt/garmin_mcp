@@ -1232,6 +1232,7 @@ def register_tools(app):
         sport: str,
         functional_threshold_power: Optional[int] = None,
         zone_floors: Optional[List[int]] = None,
+        scale_floors: bool = False,
         confirm: bool = False,
     ) -> str:
         """Set the FTP and/or power-zone floors for one sport.
@@ -1246,7 +1247,8 @@ def register_tools(app):
         Zone floors are absolute watts (zone1Floor..zoneNFloor, the same
         convention as the BPM floors of heart-rate zones), not percentages of
         FTP. This tool does not recalculate the floors when the FTP changes:
-        pass zone_floors too if they should move with it. The change affects
+        pass zone_floors too if they should move with it, or set scale_floors
+        to move them proportionally. The change affects
         future activities only; recorded activities keep the zones they were
         recorded with.
 
@@ -1265,12 +1267,23 @@ def register_tools(app):
             zone_floors: Strictly increasing floor of each zone in watts,
                          [Z1, Z2, ...], one value per zone the sport's profile
                          has (Garmin normally uses seven).
+            scale_floors: Scale the saved floors proportionally to the FTP
+                         change (new floor = old floor * new FTP / current
+                         FTP, rounded half-up to whole watts and kept
+                         strictly increasing). Requires
+                         functional_threshold_power and cannot be combined
+                         with zone_floors. Default false leaves the floors
+                         unchanged.
             confirm: Set true after reviewing the preview to write the change.
         """
-        if functional_threshold_power is None and zone_floors is None:
+        if (
+            functional_threshold_power is None
+            and zone_floors is None
+            and not scale_floors
+        ):
             return (
                 "No fields to update — supply functional_threshold_power, "
-                "zone_floors, or both."
+                "zone_floors, scale_floors, or a combination."
             )
 
         tracker = WriteTracker("set_power_zones", "Error updating power zones")
@@ -1290,6 +1303,50 @@ def register_tools(app):
                 )
 
             zone_count = _power_zone_count(current)
+            scale_ratio: Optional[float] = None
+            if scale_floors:
+                if zone_floors is not None:
+                    raise ValueError("pass either zone_floors or scale_floors, not both")
+                if functional_threshold_power is None:
+                    raise ValueError(
+                        "scale_floors needs functional_threshold_power: it scales the "
+                        "saved floors to the new FTP"
+                    )
+                current_ftp = current.get("functionalThresholdPower")
+                if not _is_whole_number(current_ftp) or current_ftp <= 0:
+                    raise ValueError(
+                        "cannot scale zone floors: the saved profile has no usable "
+                        "functionalThresholdPower; pass zone_floors explicitly"
+                    )
+                if zone_count == 0:
+                    raise ValueError(
+                        "this sport's power-zone profile has no zone floors to scale"
+                    )
+                scale_ratio = functional_threshold_power / current_ftp
+                scaled: List[int] = []
+                for zone in range(1, zone_count + 1):
+                    floor = current.get(f"zone{zone}Floor")
+                    if not _is_whole_number(floor):
+                        raise ValueError(
+                            f"cannot scale zone floors: zone{zone}Floor is not a whole "
+                            "number of watts; pass zone_floors explicitly"
+                        )
+                    # Exact integer round-half-up: float drift could otherwise move a
+                    # floor by a watt at .5 boundaries versus the documented formula.
+                    value = (
+                        2 * floor * functional_threshold_power + current_ftp
+                    ) // (2 * current_ftp)
+                    if scaled and value <= scaled[-1]:
+                        # A small ratio can collapse neighbouring floors; keep them
+                        # strictly increasing so the written profile stays valid.
+                        value = scaled[-1] + 1
+                    scaled.append(value)
+                if scaled and scaled[-1] > _POWER_FLOOR_MAX_WATTS:
+                    raise ValueError(
+                        f"scaled zone floors exceed {_POWER_FLOOR_MAX_WATTS} W; "
+                        "pass zone_floors explicitly"
+                    )
+                zone_floors = scaled
             _validate_power_zone_update(functional_threshold_power, zone_floors, zone_count)
 
             updated = dict(current)
@@ -1325,6 +1382,12 @@ def register_tools(app):
                 if functional_threshold_power is not None and zone_floors is None:
                     preview["note"] = (
                         "Only the FTP changes; the zone floors stay at their current watt values."
+                    )
+                elif scale_floors:
+                    preview["note"] = (
+                        f"Zone floors scale with the FTP change (x{scale_ratio:g}, "
+                        f"whole watts, kept strictly increasing): "
+                        f"{before['zone_floors']} -> {after['zone_floors']}."
                     )
                 return json.dumps(preview, indent=2)
 

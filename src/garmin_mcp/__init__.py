@@ -32,6 +32,7 @@ from garmin_mcp import workouts
 from garmin_mcp import workout_templates
 from garmin_mcp import data_management
 from garmin_mcp import womens_health
+from garmin_mcp import ecg
 from garmin_mcp import nutrition
 from garmin_mcp import workout_builders
 from garmin_mcp import courses
@@ -251,7 +252,8 @@ class _GarminProxy:
                 raise TimeoutError(
                     f"Garmin request '{name}' did not return within "
                     f"{self._timeout:g}s and was abandoned. This is usually a "
-                    f"transient stall on Garmin's side — please try again. "
+                    f"transient stall on Garmin's side. A read can simply be "
+                    f"tried again; for a change, first check whether it was saved. "
                     f"(Adjust with GARMIN_MCP_CALL_TIMEOUT, or set it to 0 to "
                     f"disable the limit.)"
                 )
@@ -753,8 +755,8 @@ def main():
     # breaks the MCP stdio framing that Claude Desktop and other clients expect.
     # Force binary-transparent newlines so JSON messages arrive intact.
     if sys.platform == "win32":
-        import io
-        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, newline="\n")
+        # In place: a second TextIOWrapper would close the shared buffer when freed.
+        sys.stdout.reconfigure(newline="\n")
 
     # Garmin login (init_api) runs on a background thread below so it can't
     # block the MCP handshake (issue #255). That thread may still emit
@@ -802,6 +804,7 @@ def main():
     workouts.configure(garmin_client)
     data_management.configure(garmin_client)
     womens_health.configure(garmin_client)
+    ecg.configure(garmin_client)
     nutrition.configure(garmin_client)
     workout_builders.configure(garmin_client)
     courses.configure(garmin_client)
@@ -844,6 +847,7 @@ def main():
     app = workouts.register_tools(app)
     app = data_management.register_tools(app)
     app = womens_health.register_tools(app)
+    app = ecg.register_tools(app)
     app = nutrition.register_tools(app)
     app = workout_builders.register_tools(app)
     app = courses.register_tools(app)

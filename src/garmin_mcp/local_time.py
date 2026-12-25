@@ -30,6 +30,14 @@ def user_timezone() -> Optional[datetime.tzinfo]:
         ) from e
 
 
+def read_timezone() -> Optional[datetime.tzinfo]:
+    """GARMIN_TZ for reads, or None (the host's zone) when unset or invalid."""
+    try:
+        return user_timezone()
+    except ValueError:
+        return None
+
+
 def resolve_local_time(value: Optional[str]) -> datetime.datetime:
     """Parse a user date or timestamp into an aware datetime.
 
@@ -63,10 +71,7 @@ def resolve_local_time(value: Optional[str]) -> datetime.datetime:
 
 def format_epoch_ms(epoch_ms: float) -> str:
     """ISO 8601 with an explicit offset, in GARMIN_TZ or the host's zone."""
-    try:
-        tz = user_timezone()
-    except ValueError:
-        tz = None
+    tz = read_timezone()
     dt = datetime.datetime.fromtimestamp(epoch_ms / 1000.0, tz)
     if tz is None:
         dt = dt.astimezone()
