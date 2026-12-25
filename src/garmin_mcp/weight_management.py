@@ -5,6 +5,7 @@ import json
 import datetime
 from typing import Any, Dict, List, Optional, Union
 
+from garmin_mcp.local_time import resolve_local_time
 from garmin_mcp.write_errors import WriteTracker
 
 # The garmin_client will be set by the main file
@@ -210,12 +211,18 @@ def register_tools(app):
             return f"Error deleting weight measurements: {str(e)}"
 
     @app.tool()
-    async def add_weigh_in(weight: float, unit_key: str = "kg") -> str:
+    async def add_weigh_in(
+        weight: float, unit_key: str = "kg", timestamp: Optional[str] = None
+    ) -> str:
         """Add a new weight measurement
 
         Args:
             weight: Weight value
             unit_key: Unit of weight ('kg' or 'lbs'; 'lb' is accepted as an alias)
+            timestamp: When the weigh-in was taken, as YYYY-MM-DDTHH:MM[:SS]
+                with an optional UTC offset. Without an offset, GARMIN_TZ is
+                used if set, otherwise the Garmin profile's time zone.
+                Defaults to now in that zone.
         """
         tracker = WriteTracker("add_weigh_in", "Error adding weight measurement")
         try:
@@ -223,14 +230,24 @@ def register_tools(app):
             if unit_key == "lb":
                 unit_key = "lbs"
             send = garmin_client.add_weigh_in  # waits for the login
+            measured_at = resolve_local_time(timestamp, garmin_client)
+            # garminconnect keeps the offset-aware wall time as local and
+            # converts it to GMT itself.
             tracker.sending()
-            result = send(weight=weight, unitKey=unit_key)
+            send(
+                weight=weight,
+                unitKey=unit_key,
+                timestamp=measured_at.isoformat(timespec="seconds"),
+            )
             tracker.committed()
-            # Return structured response
             return json.dumps({
                 "status": "success",
                 "weight": weight,
                 "unit": unit_key,
+                "timestamp_local": measured_at.isoformat(timespec="seconds"),
+                "timestamp_gmt": measured_at.astimezone(
+                    datetime.timezone.utc
+                ).isoformat(timespec="seconds"),
                 "message": "Weight measurement added successfully"
             }, indent=2)
         except Exception as e:
@@ -246,14 +263,16 @@ def register_tools(app):
         """Add a new weight measurement with specific timestamps
 
         If both timestamps are omitted, the current time is used. If only
-        date_timestamp is given, the GMT timestamp is derived from it.
+        date_timestamp is given, the GMT timestamp is derived from it. Both
+        cases use GARMIN_TZ if set, otherwise the Garmin profile's time zone.
 
         Args:
             weight: Weight value
             unit_key: Unit of weight ('kg' or 'lbs'; 'lb' is accepted as an alias)
-            date_timestamp: Local timestamp in format YYYY-MM-DDThh:mm:ss
-                (required if gmt_timestamp is given -- it sets the day the
-                weigh-in is recorded on)
+            date_timestamp: Local timestamp in format YYYY-MM-DDThh:mm:ss, with
+                an optional UTC offset that overrides that time zone (required
+                if gmt_timestamp is given -- it sets the day the weigh-in is
+                recorded on)
             gmt_timestamp: GMT timestamp in format YYYY-MM-DDThh:mm:ss
         """
         tracker = WriteTracker(
@@ -263,12 +282,7 @@ def register_tools(app):
             unit_key = unit_key.strip().lower()
             if unit_key == "lb":
                 unit_key = "lbs"
-            if not date_timestamp and not gmt_timestamp:
-                # Generate timestamps if not provided
-                now = datetime.datetime.now()
-                date_timestamp = now.strftime('%Y-%m-%dT%H:%M:%S')
-                gmt_timestamp = now.astimezone(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
-            elif not date_timestamp:
+            if gmt_timestamp and not date_timestamp:
                 # garminconnect would fill the local timestamp with "now" rather
                 # than derive it from gmt_timestamp, recording the wrong day
                 return (
@@ -277,13 +291,18 @@ def register_tools(app):
                 )
 
             send = garmin_client.add_weigh_in_with_timestamps  # waits for the login
+            if not gmt_timestamp:
+                measured_at = resolve_local_time(date_timestamp, garmin_client)
+                date_timestamp = measured_at.isoformat(timespec="seconds")
+                gmt_timestamp = measured_at.astimezone(
+                    datetime.timezone.utc
+                ).isoformat(timespec="seconds")
             tracker.sending()
             result = send(
                 weight=weight,
                 unitKey=unit_key,
                 dateTimestamp=date_timestamp,
-                # garminconnect derives the GMT timestamp from dateTimestamp when empty
-                gmtTimestamp=gmt_timestamp or ""
+                gmtTimestamp=gmt_timestamp,
             )
             tracker.committed()
             # Return structured response

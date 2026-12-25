@@ -1,6 +1,7 @@
 """Local-time handling for writes when the server runs in another zone (#422)."""
 
 import datetime
+import json
 import time
 
 import pytest
@@ -215,3 +216,120 @@ def test_bad_date_is_rejected(monkeypatch):
     monkeypatch.delenv("GARMIN_TZ", raising=False)
     with pytest.raises(ValueError, match="YYYY-MM-DD"):
         resolve_local_time("10/12/2026")
+
+
+@pytest.fixture
+def weight_client():
+    from garmin_mcp import weight_management
+
+    client = Mock()
+    client.add_weigh_in.return_value = {}
+    weight_management.configure(client)
+    return weight_management, client
+
+
+@pytest.mark.asyncio
+async def test_weigh_in_keeps_callers_offset(utc_host, weight_client):
+    module, client = weight_client
+
+    out = json.loads(await _call(module, "add_weigh_in", {
+        "weight": 80.0, "timestamp": "2026-11-02T07:05:00-05:00"
+    }))
+
+    sent = client.add_weigh_in.call_args.kwargs["timestamp"]
+    assert sent == "2026-11-02T07:05:00-05:00"
+    assert out["timestamp_local"] == "2026-11-02T07:05:00-05:00"
+    assert out["timestamp_gmt"] == "2026-11-02T12:05:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_weigh_in_unzoned_timestamp_uses_garmin_tz(utc_host, weight_client, monkeypatch):
+    module, client = weight_client
+    monkeypatch.setenv("GARMIN_TZ", "America/New_York")
+
+    await _call(module, "add_weigh_in", {"weight": 80.0, "timestamp": "2026-11-02T07:05:00"})
+
+    sent = datetime.datetime.fromisoformat(client.add_weigh_in.call_args.kwargs["timestamp"])
+    assert sent.utcoffset() == datetime.timedelta(hours=-5)
+
+
+@pytest.mark.asyncio
+async def test_weigh_in_payload_has_users_wall_time(utc_host, weight_client):
+    """Through the real library: local wall time stays, GMT is converted."""
+    module, _ = weight_client
+    garmin = Garmin()
+    garmin.client = Mock()
+    garmin.client.post.return_value.json.return_value = {}
+    module.configure(garmin)
+
+    await _call(module, "add_weigh_in", {"weight": 80.0, "timestamp": "2026-11-02T07:05:00-05:00"})
+
+    payload = garmin.client.post.call_args.kwargs["json"]
+    assert payload["dateTimestamp"] == "2026-11-02T07:05:00.000"
+    assert payload["gmtTimestamp"] == "2026-11-02T12:05:00.000"
+
+
+def _real_client(module, profile_zone):
+    """The real library with only its HTTP client mocked."""
+    garmin = Garmin()
+    garmin.display_name = "tester"
+    garmin.client = Mock()
+    garmin.client.connectapi.return_value = {"timeZone": profile_zone}
+    garmin.client.post.return_value.json.return_value = {}
+    module.configure(garmin)
+    return garmin
+
+
+WEIGH_IN_TOOLS = [
+    ("add_weigh_in", "timestamp"),
+    ("add_weigh_in_with_timestamps", "date_timestamp"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, param", WEIGH_IN_TOOLS)
+async def test_weigh_in_unzoned_timestamp_uses_profile_zone(utc_host, weight_client, tool, param):
+    module, _ = weight_client
+    garmin = _real_client(module, "America/New_York")
+
+    for wall, gmt in [
+        ("2026-12-24T21:00:00", "2026-12-25T02:00:00"),
+        ("2026-07-01T21:00:00", "2026-07-02T01:00:00"),  # DST
+    ]:
+        out = json.loads(await _call(module, tool, {"weight": 80.0, param: wall}))
+        payload = garmin.client.post.call_args.kwargs["json"]
+        assert payload["dateTimestamp"] == f"{wall}.000"
+        assert payload["gmtTimestamp"] == f"{gmt}.000"
+        assert out["timestamp_gmt"] == f"{gmt}+00:00"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, param", WEIGH_IN_TOOLS)
+async def test_weigh_in_without_timestamp_is_now_in_profile_zone(utc_host, weight_client, tool, param):
+    module, _ = weight_client
+    # UTC+14 all year, so the wall time always differs from the host's.
+    garmin = _real_client(module, "Pacific/Kiritimati")
+
+    await _call(module, tool, {"weight": 80.0})
+
+    payload = garmin.client.post.call_args.kwargs["json"]
+    local = datetime.datetime.fromisoformat(payload["dateTimestamp"])
+    gmt = datetime.datetime.fromisoformat(payload["gmtTimestamp"])
+    assert local - gmt == datetime.timedelta(hours=14)
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    assert abs(now - gmt) < datetime.timedelta(minutes=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, param", WEIGH_IN_TOOLS)
+async def test_garmin_tz_and_offset_override_profile_zone(utc_host, weight_client, monkeypatch, tool, param):
+    module, _ = weight_client
+    garmin = _real_client(module, "Asia/Tokyo")
+
+    await _call(module, tool, {"weight": 80.0, param: "2026-11-02T07:05:00-05:00"})
+    assert garmin.client.post.call_args.kwargs["json"]["gmtTimestamp"] == "2026-11-02T12:05:00.000"
+
+    monkeypatch.setenv("GARMIN_TZ", "America/Los_Angeles")
+    await _call(module, tool, {"weight": 80.0, param: "2026-11-02T07:05:00"})
+    assert garmin.client.post.call_args.kwargs["json"]["gmtTimestamp"] == "2026-11-02T15:05:00.000"
+    garmin.client.connectapi.assert_not_called()
