@@ -178,6 +178,7 @@ def register_tools(app):
         except (TypeError, ValueError):
             return f"Invalid date {date!r}: use YYYY-MM-DD"
 
+        tracker = WriteTracker("delete_blood_pressure", "Error deleting blood pressure reading")
         try:
             readings = readings_on(date)
             if not confirm:
@@ -210,10 +211,32 @@ def register_tools(app):
                     ),
                 }, indent=2)
 
-            garmin_client.delete_blood_pressure(str(version), date)
+            send = garmin_client.delete_blood_pressure
+            tracker.sending()
+            send(str(version), date)
+            tracker.committed()
             # Garmin answers {} even when the date doesn't match and nothing
             # is deleted, so confirm the reading is gone.
-            if any(m.get("version") == version for m in readings_on(date)):
+            try:
+                remaining = readings_on(date)
+            except Exception as e:
+                print(
+                    f"delete_blood_pressure: deleted version {version} on {date} "
+                    f"at {datetime.datetime.now(datetime.timezone.utc).isoformat()}, "
+                    f"unverified: {e}",
+                    file=sys.stderr,
+                )
+                return json.dumps({
+                    "status": "deleted_unverified",
+                    "date": date,
+                    "reading": describe(target),
+                    "message": (
+                        "Garmin accepted the deletion, but re-reading the day to "
+                        f"confirm it failed: {e}. Call again with confirm=false "
+                        "to check that the reading is gone."
+                    ),
+                }, indent=2)
+            if any(m.get("version") == version for m in remaining):
                 return json.dumps({
                     "status": "not_deleted",
                     "date": date,
@@ -232,7 +255,7 @@ def register_tools(app):
                 "message": "Blood pressure reading permanently deleted.",
             }, indent=2)
         except Exception as e:
-            return f"Error deleting blood pressure reading: {str(e)}"
+            return tracker.error(e)
 
     @app.tool()
     async def add_hydration_data(
