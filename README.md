@@ -6,15 +6,6 @@ This Model Context Protocol (MCP) server connects to Garmin Connect and exposes 
 
 Garmin's API is accessed via the awesome [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) library.
 
-Requires **Python 3.12+** and uses **`garminconnect==0.3.21`**. This baseline includes
-the China-region authentication fixes missing from 0.3.2 (see [#257](https://github.com/Taxuspt/garmin_mcp/issues/257)
-and [#345](https://github.com/Taxuspt/garmin_mcp/issues/345)). Upgrade Python before
-updating an existing Python 3.10 or 3.11 installation.
-For Garmin Connect China, run `garmin-mcp-auth --is-cn` and set
-`GARMIN_IS_CN=true` in the MCP server environment as well.
-The upgraded library uses the Garmin profile time zone for default dates and
-timestamps supplied without a time zone.
-
 ## Features
 
 - List recent activities with pagination support
@@ -23,7 +14,7 @@ timestamps supplied without a time zone.
 - Access health metrics (steps, heart rate, sleep, stress, respiration)
 - View body composition data
 - Track training status and readiness
-- Access cycling FTP and lactate threshold metrics
+- Access cycling FTP and lactate threshold metrics; read and update per-sport FTP and power zones
 - Manage gear and equipment, including free-text notes returned by `get_gear`
 - Access workouts and training plans
 - Inspect detailed workout step structures, including repeat groups and swim pace targets
@@ -34,25 +25,60 @@ timestamps supplied without a time zone.
 
 ### Tool Coverage
 
-This MCP server implements **110+ tools** using the [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) library:
+This MCP server registers **168 tools** across 17 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
 
-- ✅ Activity Management (21 tools) - includes write tools for type, description, event type, perceived effort, feel, and exercise sets
-- ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools
-- ✅ Training & Performance (13 tools) - includes CTL/ATL/TSB, HRV, VO2 max, and respiration trends
-- ✅ Workouts (8 tools)
-- ✅ Devices (8 tools) - includes sending a workout to a device
-- ✅ Gear Management (5 tools)
+- ✅ Activity Management (23 tools) - includes write tools for type, description, event type, perceived effort, feel, and exercise sets
+- ✅ Health & Wellness (33 tools) - includes custom lightweight summary tools
+- ✅ Training & Performance (20 tools) - includes CTL/ATL/TSB, HRV, VO2 max, respiration trends, and power zones / FTP updates
+- ✅ Workouts (16 tools) - includes rescheduling workouts and validating workout structure
+- ✅ Devices (7 tools) - includes sending a workout to a device
+- ✅ Gear Management (3 tools)
 - ✅ Weight Tracking (5 tools)
-- ✅ Challenges & Badges (10 tools)
-- ✅ Nutrition (9 tools) - food logs, meals, custom foods, food logging, and multi-day intake summaries
+- ✅ Challenges & Badges (9 tools)
+- ✅ Nutrition (15 tools) - food logs, meals, custom foods, food logging, and multi-day intake summaries
 - ✅ Women's Health (3 tools)
-- ✅ User Profile (3 tools)
-- ✅ High-Level Workout Builders (4 tools) - create and schedule workouts without writing JSON
+- ✅ User Profile (6 tools)
+- ✅ High-Level Workout Builders (8 tools) - preview, create and schedule workouts without writing JSON
 - ✅ Courses (5 tools) - list / get details / upload GPX as course / download GPX / delete course
-- ✅ Activity Analysis (2 tools) - FIT file parsing, Power Duration Curve; requires power meter and/or Di2
+- ✅ Activity Analysis (4 tools) - FIT file parsing, resampled FIT streams, Power Duration Curve; requires power meter and/or Di2
 - ✅ Activity File Downloads (2 tools) - download activity files in FIT, GPX, TCX, or CSV format
+- ✅ Data Management (3 tools) - upload body composition, hydration, and blood pressure
+- ✅ Calendar Events (1 tool) - scheduled activities, workouts, and events
+- ✅ Jet Lag Adviser (5 tools) - trips, flights, and daily light / sleep / activity guidance
 
-> **Note:** Activity Analysis tools require a compatible power meter (e.g., Garmin Rally, Favero Assioma, PowerTap P1) and/or Shimano Di2 / SRAM eTap electronic shifting. The `fitparse` dependency is installed automatically.
+The tool list is generated from these registrations by `scripts/generate_dxt_tools.py` and included in `dxt/manifest.json`. Activity Analysis and Activity File Downloads share one module.
+
+> **Note:** Power/DI2-specific analyses require a compatible power meter (e.g., Garmin Rally, Favero Assioma, PowerTap P1) and/or Shimano Di2 / SRAM eTap electronic shifting. HR-only resampling does not. The `fitparse` dependency is installed automatically.
+
+### Resampled FIT streams
+
+`get_activity_resampled_stream(activity_id, fields=["hr", "power", "speed"], resolution="30s")`
+returns time-weighted **5s, 30s or 60s bins**, rather than raw FIT messages. It is
+included in the `activities` tool profile. Available numeric fields are `hr`
+(bpm), `power` (W), `speed` (m/s), `cadence` (FIT rpm), `temperature` (C), `grade`
+(%), `altitude` and `distance` (m). Altitude/distance use the last observed value;
+other fields use duration-weighted means. No power meter is needed for HR-only
+streams.
+
+- `time_basis="active"` removes explicit FIT timer pauses; `"elapsed"` preserves
+  wall-clock bins. Neither infers moving time from speed.
+- Values never carry across pauses. Across gaps over 5s, only one nominal sample
+  period is credited; the remainder is missing. This is a conservative coverage
+  heuristic, not evidence that a sensor failed. Missing values are absent, not
+  zero. `field_coverage_s` reports each bin's observed seconds per field.
+- `offset` and `page_size` paginate **bins**, not FIT messages (500 bins maximum).
+  Keep the same fields/resolution/time basis and pass the returned `source_sha256`
+  as `expected_source_sha256` on later pages to reject changed FIT data. Every
+  page downloads and decodes again; there is no disk cache.
+- Processing is bounded to 32 MiB compressed/decompressed payloads, 100,000
+  records, 1,000 timer events and seven elapsed days. Multi-session/multisport FIT
+  files are refused rather than silently merged. Original FIT does not reflect
+  all later Garmin Connect edits.
+
+This is a read-only extraction from #295: no authentication or dependency changes,
+threshold inference, physiology database, training-plan writes, GPS export, raw
+field aliases or sensor-health analysis. Use `get_activity_fit_messages` for the
+raw message view; the resampling tool does not replace it.
 
 ### Gear Notes
 
@@ -124,7 +150,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 162 tools by default, which is a lot of context for an
+This server registers 168 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -145,9 +171,9 @@ stops the server at startup with the list of known profiles.
 |---|---:|---|
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 58 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends, jet lag |
-| `activities` | 41 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
-| `workouts` | 26 | Workout library, upload, schedule and delete; the high-level builders; the calendar |
-| `training` | 38 | Training status, load, effect, VO2max, FTP, lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
+| `activities` | 42 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
+| `workouts` | 29 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
+| `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |
 
 Every profile also includes the identity and unit tools (`get_full_name`, `get_heart_rate_zones`, `get_unit_system`, `get_user_profile`, `get_userprofile_settings`), so the
@@ -182,6 +208,47 @@ Example — hand-pick tools without a profile:
 ## High-level workout tools
 
 These builder tools let an LLM create and schedule workouts without writing raw Garmin JSON.
+
+### `preview_cycling_workout` (offline, no writes)
+
+Build a cycling workout payload before deciding whether to upload it. Unlike the
+`create_*` tools below, this preview **never contacts Garmin, uploads, schedules,
+or changes a profile**. It is included in the `workouts` profile, not `minimal`.
+
+```json
+{
+  "name": "Cycling intervals",
+  "steps": [
+    {"type": "warmup", "duration_seconds": 300, "hr_zone": "Z2"},
+    {"type": "repeat", "repeats": 3, "steps": [
+      {"duration_seconds": 60, "power_zone": 4},
+      {"type": "recovery", "duration_seconds": 120, "hr_min": 110, "hr_max": 130}
+    ]},
+    {"type": "cooldown", "duration_seconds": 300}
+  ]
+}
+```
+
+Executable steps accept exactly one of `duration_seconds` or `distance_m` and
+optionally one target family: `hr_zone` (Z1–Z5 or 1–5), `hr_min`/`hr_max` (bpm),
+or `power_zone` (named FTP zone 1–7). Omit the target for an open step. Supported
+step types are `warmup`, `interval`/`work`, `recovery`, `cooldown`, and `repeat`.
+Zones refer to the cycling sport's existing Garmin configuration on upload; the
+preview does not infer or fetch FTP/HR-zone settings. Absolute watt ranges are
+intentionally unsupported, rather than selecting a disputed target mapping.
+
+The result contains `workout_data`, `write_performed: false`, and a summary of
+expanded executable steps, timed seconds and distance meters (including repeats).
+Timed seconds exclude distance-based steps; they are **not** an estimated total
+duration for a mixed workout. Repeat groups remain compact. The preview limits
+are 100 step definitions, three nested repeat groups, repeats 2–50, and 1,000
+expanded executable steps. Invalid/non-finite values and unknown fields are
+rejected. These are local preview limits, not asserted Garmin device limits.
+
+After reviewing it, pass **only** `workout_data` to a separate `upload_workout`
+call if you want to create it. Local preview/upload-schema validation does not
+prove device rendering or acceptance. Existing upload and scheduling tools retain
+their behavior; this preview does not add a new write path.
 
 ### `create_walk_run_workout`
 
@@ -511,9 +578,10 @@ directory, selected with the `GARMINTOKENS` environment variable.
 server reads and writes tokens there instead, leaving the default store
 untouched.
 
-The upgraded library rejects token paths through symlinks owned by a non-root
-user. If a symlinked token path is rejected, point `GARMINTOKENS` at the real
-directory instead.
+garminconnect 0.3.22 rejects token paths through symlinks owned by a non-root
+user. If your token path is a symlink, point `GARMINTOKENS` at the real
+directory instead. `garmin_tokens.json` itself must also be a regular file.
+`garmin-mcp-auth --diagnose` names the symlink and the real path.
 
 #### Step 1: Authenticate each account into its own directory
 
@@ -600,9 +668,12 @@ Your Garmin Connect credentials are read from environment variables:
 - `GARMIN_PASSWORD_FILE`: Path to a file containing your Garmin Connect password
 - `GARMIN_IS_CN`: Set to `true` to use Garmin Connect China (garmin.cn) instead of the international version (default: `false`)
 - `GARMIN_FIT_DOWNLOAD_DIR`: Default directory for downloaded activity files. When set, skips the first-run setup prompt in `download_activity_file`.
+- `GARMIN_TZ`: Your IANA time zone (e.g. `America/Los_Angeles`). `add_body_composition` and `set_blood_pressure` interpret timestamps without an offset in this zone; otherwise they use UTC, independent of the server's zone. A date-only body composition entry uses noon in this zone or UTC. An explicit offset (e.g. `2026-11-02T18:36:00-05:00`) takes precedence. Set `GARMIN_TZ` or provide an offset to preserve your local wall time and calendar day; noon UTC can be a different day in some time zones. With no timestamp, blood pressure uses the current time in `GARMIN_TZ` or UTC. `get_device_last_used` reports an offset and uses this zone if set, otherwise the server's zone.
 - `GARMIN_FIT_CONFIG`: Path to the persisted download-directory config file (default: `~/.garminconnect_fit_config.json`).
 
 File-based secrets are useful in certain environments, such as inside a Docker container. Note that you cannot set both `GARMIN_EMAIL` and `GARMIN_EMAIL_FILE`, similarly you cannot set both `GARMIN_PASSWORD` and `GARMIN_PASSWORD_FILE`.
+
+`add_body_composition` sends an explicit UTC offset, so the result does not depend on the host's time zone. A local timestamp without an offset during a rollback is interpreted as the first occurrence in `GARMIN_TZ`; supply an explicit offset to select the intended occurrence.
 
 ### Transport
 
@@ -1227,13 +1298,40 @@ uv run pytest tests/e2e/ -m e2e -v
 
 ### Test Structure
 
-- **Integration tests** (200+ tests): Test all MCP tools using FastMCP integration with mocked Garmin API responses
+- **Unit tests** (`tests/unit/`): Test helpers, configuration, authentication logic, and packaging safeguards without contacting Garmin
+- **Integration tests** (`tests/integration/`): Test all MCP tools using FastMCP integration with mocked Garmin API responses
+- **Fixtures** (`tests/fixtures/`): Shared mock API responses and captured payloads
 - **End-to-end tests** (`tests/e2e/`): Test with real MCP server and Garmin API (requires valid credentials). Only run with `-m e2e`.
 
 ## Reinstalling from local path
 
-If you are working from a local checkout or fork:
+From the root of your local checkout or fork:
 
 ```bash
-uv tool install --python 3.12 --force C:\Users\aresd\Desktop\programacion\garmin_mcp
+uv tool install --python 3.12 --force .
 ```
+
+
+### Pool swimming workouts
+
+Read `workout://templates/swim-pool` for a 1000 m workout in a 25 m pool,
+including warmup, drill rounds, repeated main intervals, timed rests and cooldown.
+`workout://reference/structure` documents stroke/equipment IDs, distance units and
+open (`lap.button`) rests. Set `poolLength` and `poolLengthUnit` on the workout;
+Garmin discards segment-level pool length.
+
+`create_swim_workout` accepts a name, DTO steps, pool length in meters and an
+optional **absolute** `css_seconds_per_100m` pace. For example, 120 means 2:00/100 m
+and serializes as a `pace.zone` speed of 0.833333 m/s, not a device-relative CSS
+offset. The typed library model's default swim sport ID is overridden explicitly.
+
+Before scheduling, fetch the workout and call `validate_workout_structure` with
+`expected_distance_m`. Distance/rest totals expand nested repeat groups and remain
+separate from Garmin's estimated distance. Open steps and distance steps without
+pace targets prevent a complete duration estimate. Trailing rests are warnings,
+not automatic failures. The tool does not infer intended distance from the name.
+
+Pool fields were reported verified by the contributor in Garmin Connect. This
+port has mocked MCP and unit coverage; an attempted new live round-trip returned
+connector errors, so device receipt and the new wrapper's live round-trip are
+not claimed as verified.

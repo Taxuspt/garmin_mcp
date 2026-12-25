@@ -6,6 +6,11 @@ Tests training tools using FastMCP integration with mocked Garmin API responses.
 import pytest
 from unittest.mock import Mock
 from mcp.server.fastmcp import FastMCP
+from garminconnect import (
+    GarminConnectAuthenticationError,
+    GarminConnectConnectionError,
+    GarminConnectTooManyRequestsError,
+)
 
 import json
 
@@ -398,6 +403,91 @@ async def test_get_training_load_trend_reports_primary_tracker_loads(
     assert entry["optimal_chronic_load_max"] == 610
     assert entry["training_status"] == "PRODUCTIVE_1"
     mock_garmin_client.get_training_readiness.assert_not_called()
+
+
+def _dated_status(calendar_date, acute, chronic):
+    return {
+        "mostRecentTrainingStatus": {
+            "latestTrainingStatusData": {
+                "100": {
+                    "deviceId": 100,
+                    "calendarDate": calendar_date,
+                    "trainingStatusFeedbackPhrase": "PRODUCTIVE_1",
+                    "acuteTrainingLoadDTO": {
+                        "dailyTrainingLoadAcute": acute,
+                        "dailyTrainingLoadChronic": chronic,
+                    },
+                }
+            }
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_training_load_trend_skips_stale_status_records(
+    app_with_training, mock_garmin_client
+):
+    """A carried-over mostRecent record must not be relabelled as later days."""
+    mock_garmin_client.get_devices.return_value = [
+        {"deviceId": 100, "primaryDevice": True},
+    ]
+    mock_garmin_client.get_training_status.return_value = _dated_status(
+        "2024-01-10", 500, 400
+    )
+
+    result = await app_with_training.call_tool(
+        "get_training_load_trend",
+        {"start_date": "2024-01-10", "end_date": "2024-01-13"},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["days_with_data"] == 1
+    assert [e["date"] for e in data["trend"]] == ["2024-01-10"]
+    assert data["trend"][0]["atl"] == 500
+    assert data["trend"][0]["ctl"] == 400
+
+
+@pytest.mark.asyncio
+async def test_get_training_load_trend_keeps_days_with_own_records(
+    app_with_training, mock_garmin_client
+):
+    mock_garmin_client.get_devices.return_value = [
+        {"deviceId": 100, "primaryDevice": True},
+    ]
+    mock_garmin_client.get_training_status.side_effect = lambda d: _dated_status(
+        f"{d}T00:00:00.0", 500 + int(d[-2:]), 400
+    )
+
+    result = await app_with_training.call_tool(
+        "get_training_load_trend",
+        {"start_date": "2024-01-10", "end_date": "2024-01-12"},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["days_with_data"] == 3
+    assert [e["date"] for e in data["trend"]] == [
+        "2024-01-10", "2024-01-11", "2024-01-12"
+    ]
+    assert [e["atl"] for e in data["trend"]] == [510, 511, 512]
+
+
+@pytest.mark.asyncio
+async def test_get_training_load_trend_all_stale_reports_no_data(
+    app_with_training, mock_garmin_client
+):
+    mock_garmin_client.get_devices.return_value = [
+        {"deviceId": 100, "primaryDevice": True},
+    ]
+    mock_garmin_client.get_training_status.return_value = _dated_status(
+        "2024-01-05", 500, 400
+    )
+
+    result = await app_with_training.call_tool(
+        "get_training_load_trend",
+        {"start_date": "2024-01-10", "end_date": "2024-01-12"},
+    )
+
+    assert "No training load data found" in result[0][0].text
 
 
 @pytest.mark.asyncio
@@ -846,6 +936,8 @@ async def test_get_vo2max_trend_carries_forward_activity_day_values(
     assert data["data_points"] == 4
     assert data["first_vo2_max"] == 47.6
     assert data["latest_vo2_max"] == 48.7
+    # 01-16 is carried forward; the last recompute was 01-15.
+    assert data["latest_measured_date"] == "2024-01-15"
     assert data["change"] == 1.1
     assert data["trend"] == [
         {"date": "2024-01-13", "vo2_max": 47.6, "source": "get_max_metrics"},
@@ -916,7 +1008,8 @@ async def test_get_vo2max_trend_preserves_selected_cycling_from_mixed_payloads(
     ]
 
     result = await app_with_training.call_tool(
-        "get_vo2max_trend", {"start_date": "2024-01-13", "end_date": "2024-01-15"}
+        "get_vo2max_trend",
+        {"start_date": "2024-01-13", "end_date": "2024-01-15", "sport": "cycling"},
     )
 
     data = json.loads(result[0][0].text)
@@ -943,7 +1036,7 @@ async def test_get_vo2max_trend_preserves_selected_cycling_from_mixed_payloads(
 
 
 @pytest.mark.asyncio
-async def test_get_vo2max_trend_selects_sport_with_most_history(
+async def test_get_vo2max_trend_auto_ignores_isolated_cycling_point(
     app_with_training, mock_garmin_client
 ):
     """Test an isolated oldest point does not decide the sport for the interval"""
@@ -2063,3 +2156,490 @@ async def test_get_endurance_score_handles_null_score_dto(app_with_training, moc
     assert "current_score" not in data
     assert data["start_date"] == "2022-09-01"
     assert data["weekly_breakdown"] == [{"week_start": "2022-08-29"}]
+
+
+def _mixed_vo2_range():
+    """Max-metrics range shaped like a runner who rides more often than runs.
+
+    Mirrors the live 2026-08-01..10-26 response: per-day entries carry only the
+    sport that recomputed, with running 41.0 -> 41.1 and cycling ending at 39.6.
+    """
+    return [
+        {"generic": None, "cycling": {"calendarDate": "2024-01-12", "vo2MaxValue": 39.5, "vo2MaxPreciseValue": 39.7}},
+        {"generic": {"calendarDate": "2024-01-13", "vo2MaxValue": 41.0, "vo2MaxPreciseValue": 41.0}, "cycling": None},
+        {"generic": None, "cycling": {"calendarDate": "2024-01-14", "vo2MaxValue": 39.5, "vo2MaxPreciseValue": 39.7}},
+        {"generic": {"calendarDate": "2024-01-15", "vo2MaxValue": 41.0, "vo2MaxPreciseValue": 41.1}, "cycling": None},
+        {"generic": None, "cycling": {"calendarDate": "2024-01-16", "vo2MaxValue": 39.5, "vo2MaxPreciseValue": 39.6}},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_get_vo2max_trend_auto_prefers_running_over_more_cycling_days(
+    app_with_training, mock_garmin_client
+):
+    """Test more frequent cycling recomputes do not hide the running series"""
+    mock_garmin_client.garmin_connect_metrics_url = (
+        "/metrics-service/metrics/maxmet/daily"
+    )
+    mock_garmin_client.connectapi.return_value = _mixed_vo2_range()
+
+    result = await app_with_training.call_tool(
+        "get_vo2max_trend", {"start_date": "2024-01-12", "end_date": "2024-01-16"}
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["sport"] == "running"
+    assert data["first_vo2_max"] == 41.0
+    assert data["latest_vo2_max"] == 41.1
+    assert [p["vo2_max"] for p in data["trend"]] == [41.0, 41.0, 41.1, 41.1]
+    assert data["trend"][-1]["carried_forward"] is True
+
+
+@pytest.mark.asyncio
+async def test_get_vo2max_trend_selects_cycling_on_request(
+    app_with_training, mock_garmin_client
+):
+    """Test sport=cycling returns the cycling series from the same payload"""
+    mock_garmin_client.garmin_connect_metrics_url = (
+        "/metrics-service/metrics/maxmet/daily"
+    )
+    mock_garmin_client.connectapi.return_value = _mixed_vo2_range()
+
+    result = await app_with_training.call_tool(
+        "get_vo2max_trend",
+        {"start_date": "2024-01-12", "end_date": "2024-01-16", "sport": "cycling"},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["sport"] == "cycling"
+    assert data["latest_vo2_max"] == 39.6
+    assert [p.get("carried_forward", False) for p in data["trend"]] == [
+        False, True, False, True, False,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_get_vo2max_trend_returns_both_series(
+    app_with_training, mock_garmin_client
+):
+    """Test sport=both returns each series with its own summary"""
+    mock_garmin_client.garmin_connect_metrics_url = (
+        "/metrics-service/metrics/maxmet/daily"
+    )
+    mock_garmin_client.connectapi.return_value = _mixed_vo2_range()
+
+    result = await app_with_training.call_tool(
+        "get_vo2max_trend",
+        {"start_date": "2024-01-12", "end_date": "2024-01-16", "sport": "both"},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["sport"] == "both"
+    assert "trend" not in data
+    assert data["sports"]["running"]["latest_vo2_max"] == 41.1
+    assert data["sports"]["running"]["data_points"] == 4
+    assert data["sports"]["cycling"]["latest_vo2_max"] == 39.6
+    assert data["sports"]["cycling"]["data_points"] == 5
+
+
+@pytest.mark.asyncio
+async def test_get_vo2max_trend_profile_fallback_respects_sport(
+    app_with_training, mock_garmin_client
+):
+    """Test a cycling request does not report the running profile estimate"""
+    mock_garmin_client.garmin_connect_metrics_url = (
+        "/metrics-service/metrics/maxmet/daily"
+    )
+    mock_garmin_client.connectapi.return_value = []
+    mock_garmin_client.get_training_status.return_value = {}
+    mock_garmin_client.get_user_profile.return_value = {
+        "userData": {"vo2MaxRunning": 41.0}
+    }
+
+    result = await app_with_training.call_tool(
+        "get_vo2max_trend",
+        {"start_date": "2024-01-14", "end_date": "2024-01-15", "sport": "cycling"},
+    )
+
+    assert result[0][0].text == (
+        "No cycling VO2 max data found between 2024-01-14 and 2024-01-15."
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_vo2max_trend_rejects_unknown_sport(
+    app_with_training, mock_garmin_client
+):
+    """Test an unsupported sport is rejected before any Garmin request"""
+    with pytest.raises(Exception, match="Input should be 'auto', 'running'"):
+        await app_with_training.call_tool(
+            "get_vo2max_trend",
+            {"start_date": "2024-01-14", "end_date": "2024-01-15", "sport": "swimming"},
+        )
+    mock_garmin_client.connectapi.assert_not_called()
+
+
+# Power zones (#524)
+POWER_ZONES = [
+    {
+        "sport": "CYCLING",
+        "functionalThresholdPower": 250,
+        "zone1Floor": 0,
+        "zone2Floor": 138,
+        "zone3Floor": 188,
+        "zone4Floor": 225,
+        "zone5Floor": 263,
+        "zone6Floor": 300,
+        "zone7Floor": 375,
+        "userProfilePk": 123,
+        "changeState": "UNCHANGED",
+    },
+    {
+        "sport": "RUNNING",
+        "functionalThresholdPower": 300,
+        "zone1Floor": 0,
+        "zone2Floor": 165,
+        "zone3Floor": 225,
+        "zone4Floor": 270,
+        "zone5Floor": 315,
+        "userProfilePk": 123,
+    },
+]
+NEW_FLOORS = [0, 140, 190, 228, 266, 304, 380]
+
+
+def _text(result):
+    return result[0][0].text
+
+
+@pytest.mark.asyncio
+async def test_get_power_zones_all_sports(app_with_training, mock_garmin_client):
+    mock_garmin_client.get_power_zones.return_value = POWER_ZONES
+
+    result = await app_with_training.call_tool("get_power_zones", {})
+
+    assert json.loads(_text(result)) == POWER_ZONES
+    mock_garmin_client.get_power_zones.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_get_power_zones_one_sport(app_with_training, mock_garmin_client):
+    mock_garmin_client.get_power_zones_for_sport.return_value = POWER_ZONES[0]
+
+    result = await app_with_training.call_tool("get_power_zones", {"sport": "cycling"})
+
+    assert json.loads(_text(result)) == POWER_ZONES[0]
+    mock_garmin_client.get_power_zones_for_sport.assert_called_once_with("CYCLING")
+    mock_garmin_client.get_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", [{}, {"sport": "cycling"}])
+async def test_get_power_zones_empty(app_with_training, mock_garmin_client, arguments):
+    mock_garmin_client.get_power_zones.return_value = []
+    mock_garmin_client.get_power_zones_for_sport.return_value = {}
+
+    result = await app_with_training.call_tool("get_power_zones", arguments)
+
+    assert "No power zones found" in _text(result)
+
+
+@pytest.mark.asyncio
+async def test_get_power_zones_exception(app_with_training, mock_garmin_client):
+    mock_garmin_client.get_power_zones.side_effect = Exception("API Error")
+
+    result = await app_with_training.call_tool("get_power_zones", {})
+
+    assert "Error retrieving power zones" in _text(result)
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_preview_does_not_write(app_with_training, mock_garmin_client):
+    mock_garmin_client.get_power_zones.return_value = POWER_ZONES
+
+    result = await app_with_training.call_tool(
+        "set_power_zones", {"sport": "cycling", "functional_threshold_power": 255}
+    )
+
+    data = json.loads(_text(result))
+    assert data["status"] == "needs_confirmation"
+    assert data["sport"] == "CYCLING"
+    assert data["before"]["functionalThresholdPower"] == 250
+    assert data["after"]["functionalThresholdPower"] == 255
+    assert data["after"]["zone_floors"] == data["before"]["zone_floors"]
+    assert "note" in data
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_confirm_sends_full_list_and_verifies(
+    app_with_training, mock_garmin_client
+):
+    saved = {
+        **POWER_ZONES[0],
+        "functionalThresholdPower": 255,
+        **{f"zone{i}Floor": floor for i, floor in enumerate(NEW_FLOORS, start=1)},
+    }
+    mock_garmin_client.get_power_zones.side_effect = [POWER_ZONES, [saved, POWER_ZONES[1]]]
+    mock_garmin_client.update_power_zones.return_value = None
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {
+            "sport": "Cycling",
+            "functional_threshold_power": 255,
+            "zone_floors": NEW_FLOORS,
+            "confirm": True,
+        },
+    )
+
+    data = json.loads(_text(result))
+    assert data["status"] == "success"
+    assert data["verified"] is True
+    assert data["write_committed"] is True
+    assert data["saved_configuration"] == saved
+    mock_garmin_client.update_power_zones.assert_called_once()
+    (payload,) = mock_garmin_client.update_power_zones.call_args.args
+    # Every profile read is sent back, with only the target sport replaced.
+    assert payload == [{**saved, "changeState": "CHANGED"}, POWER_ZONES[1]]
+    assert payload[0]["userProfilePk"] == 123
+    # The source object read from Garmin is not mutated.
+    assert POWER_ZONES[0]["functionalThresholdPower"] == 250
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_floors_only_preserves_ftp(app_with_training, mock_garmin_client):
+    running_floors = [0, 170, 230, 275, 320]
+    saved = {**POWER_ZONES[1], **{f"zone{i}Floor": f for i, f in enumerate(running_floors, 1)}}
+    mock_garmin_client.get_power_zones.side_effect = [POWER_ZONES, [POWER_ZONES[0], saved]]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {"sport": "running", "zone_floors": running_floors, "confirm": True},
+    )
+
+    assert json.loads(_text(result))["verified"] is True
+    (payload,) = mock_garmin_client.update_power_zones.call_args.args
+    # changeState is set even when Garmin's GET omitted it, as for HR zones.
+    assert payload == [POWER_ZONES[0], {**saved, "changeState": "CHANGED"}]
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_unknown_sport_lists_available(app_with_training, mock_garmin_client):
+    mock_garmin_client.get_power_zones.return_value = POWER_ZONES
+
+    result = await app_with_training.call_tool(
+        "set_power_zones", {"sport": "swimming", "functional_threshold_power": 200}
+    )
+
+    text = _text(result)
+    assert "No power-zone profile found for sport SWIMMING" in text
+    assert "CYCLING, RUNNING" in text
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments,error",
+    [
+        ({"zone_floors": [0, 140, 130, 228, 266, 304, 380]}, "strictly increasing"),
+        ({"zone_floors": [0, 140, 140, 228, 266, 304, 380]}, "strictly increasing"),
+        ({"zone_floors": [0, 140, 190, 228, 266]}, "exactly 7 values"),
+        ({"zone_floors": [0, 140, 190, 228, 266, 304, 3500]}, "from 0 to 3000"),
+        ({"functional_threshold_power": 29}, "from 30 to 2000"),
+        ({"functional_threshold_power": 2001}, "from 30 to 2000"),
+        ({"sport": "cyc1ing", "functional_threshold_power": 250}, "Garmin sport key"),
+    ],
+)
+async def test_set_power_zones_rejects_invalid_input(
+    app_with_training, mock_garmin_client, arguments, error
+):
+    mock_garmin_client.get_power_zones.return_value = POWER_ZONES
+
+    result = await app_with_training.call_tool(
+        "set_power_zones", {"sport": "cycling", "confirm": True, **arguments}
+    )
+
+    text = _text(result)
+    assert "Invalid power-zone settings" in text
+    assert error in text
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_requires_an_update(app_with_training, mock_garmin_client):
+    result = await app_with_training.call_tool(
+        "set_power_zones", {"sport": "cycling", "confirm": True}
+    )
+
+    assert "No fields to update" in _text(result)
+    mock_garmin_client.get_power_zones.assert_not_called()
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_unchanged_values_do_not_write(app_with_training, mock_garmin_client):
+    mock_garmin_client.get_power_zones.return_value = POWER_ZONES
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {"sport": "cycling", "functional_threshold_power": 250, "confirm": True},
+    )
+
+    assert json.loads(_text(result))["status"] == "no_change"
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error, committed", [
+    (GarminConnectConnectionError("API Error 503 - gateway failed"), "unknown"),
+    (GarminConnectConnectionError("API Error 400 - invalid zones"), False),
+])
+async def test_set_power_zones_update_failure_is_tracked(
+    app_with_training, mock_garmin_client, error, committed
+):
+    mock_garmin_client.get_power_zones.return_value = POWER_ZONES
+    mock_garmin_client.update_power_zones.side_effect = error
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {"sport": "cycling", "functional_threshold_power": 255, "confirm": True},
+    )
+
+    data = json.loads(_text(result))
+    assert data["status"] == "error"
+    assert data["tool"] == "set_power_zones"
+    assert data["stage"] == "garmin_request"
+    assert data["write_committed"] == committed
+    assert data["correlation_id"]
+    mock_garmin_client.get_power_zones.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_lookup_failure_reports_no_write(app_with_training, mock_garmin_client):
+    mock_garmin_client.get_power_zones.side_effect = GarminConnectAuthenticationError("expired")
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {"sport": "cycling", "functional_threshold_power": 255, "confirm": True},
+    )
+
+    data = json.loads(_text(result))
+    assert data["write_committed"] is False
+    assert data["stage"] == "auth_refresh"
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_readback_mismatch_is_uncertain(app_with_training, mock_garmin_client):
+    # Garmin accepted the write but still reports the old FTP.
+    mock_garmin_client.get_power_zones.side_effect = [POWER_ZONES, POWER_ZONES]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {"sport": "cycling", "functional_threshold_power": 255, "confirm": True},
+    )
+
+    data = json.loads(_text(result))
+    assert data["status"] == "success"
+    assert data["write_committed"] is True
+    assert data["verified"] is False
+    assert data["submitted"]["functionalThresholdPower"] == 255
+    assert data["saved"]["functionalThresholdPower"] == 250
+    mock_garmin_client.update_power_zones.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running_readback", [
+    None,
+    {**POWER_ZONES[1], "functionalThresholdPower": 0, "zone2Floor": 1},
+])
+async def test_set_power_zones_other_sport_changed_is_uncertain(
+    app_with_training, mock_garmin_client, running_readback
+):
+    saved = {**POWER_ZONES[0], "functionalThresholdPower": 255}
+    readback = [saved] + ([running_readback] if running_readback else [])
+    mock_garmin_client.get_power_zones.side_effect = [POWER_ZONES, readback]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {"sport": "cycling", "functional_threshold_power": 255, "confirm": True},
+    )
+
+    data = json.loads(_text(result))
+    assert data["write_committed"] is True
+    assert data["verified"] is False
+    change = data["other_sport_changes"]["RUNNING"]
+    assert change["before"]["functionalThresholdPower"] == 300
+    if running_readback is None:
+        assert change["saved"] is None
+    else:
+        assert change["saved"]["functionalThresholdPower"] == 0
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_ftp_only_reports_garmin_floor_changes(
+    app_with_training, mock_garmin_client
+):
+    # Garmin may recompute floors from the new FTP; that is not a failed write.
+    saved = {
+        **POWER_ZONES[0],
+        "functionalThresholdPower": 255,
+        **{f"zone{i}Floor": floor for i, floor in enumerate(NEW_FLOORS, start=1)},
+    }
+    mock_garmin_client.get_power_zones.side_effect = [POWER_ZONES, [saved, POWER_ZONES[1]]]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {"sport": "cycling", "functional_threshold_power": 255, "confirm": True},
+    )
+
+    data = json.loads(_text(result))
+    assert data["verified"] is True
+    assert data["floor_changes"]["saved"] == NEW_FLOORS
+    assert data["floor_changes"]["submitted"] == [0, 138, 188, 225, 263, 300, 375]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", [None, {"unexpected": "shape"}])
+async def test_set_power_zones_bad_initial_read_is_not_input_error(
+    app_with_training, mock_garmin_client, initial
+):
+    mock_garmin_client.get_power_zones.return_value = initial
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {"sport": "cycling", "functional_threshold_power": 255, "confirm": True},
+    )
+
+    text = _text(result)
+    assert not text.startswith("Invalid power-zone settings")
+    data = json.loads(text)
+    assert data["status"] == "error"
+    assert data["write_committed"] is False
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("readback", [
+    GarminConnectTooManyRequestsError("rate limited"),
+    [POWER_ZONES[1]],
+    {"unexpected": "shape"},
+])
+async def test_set_power_zones_readback_failure_reports_committed(
+    app_with_training, mock_garmin_client, readback
+):
+    mock_garmin_client.get_power_zones.side_effect = [POWER_ZONES, readback]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {"sport": "cycling", "functional_threshold_power": 255, "confirm": True},
+    )
+
+    data = json.loads(_text(result))
+    assert data["status"] == "success"
+    assert data["write_committed"] is True
+    assert data["verified"] is False
+    assert data["confirmation_error"]
+    assert data["submitted_configuration"]["functionalThresholdPower"] == 255
+    mock_garmin_client.update_power_zones.assert_called_once()

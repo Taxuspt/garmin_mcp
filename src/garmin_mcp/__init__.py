@@ -73,21 +73,8 @@ def _normalize_optional_user_config(value: str | None, key: str) -> str | None:
 #   GARMIN_PASSWORD / GARMIN_PASSWORD_FILE - one of the two, never both
 #   GARMINTOKENS / GARMINTOKENS_BASE64     - token locations (see token_utils)
 #   GARMIN_IS_CN                           - true/1/yes for garmin.cn
-def _read_secret_env(name: str) -> str | None:
-    """Return $NAME, or the contents of the file named by $NAME_FILE."""
-    value = os.environ.get(name)
-    file_path = os.environ.get(f"{name}_FILE")
-    if value and file_path:
-        raise ValueError(f"Must only provide one of {name} and {name}_FILE, got both")
-    if file_path:
-        try:
-            with open(file_path, "r") as fh:
-                return fh.read().rstrip()
-        except OSError as exc:
-            raise ValueError(
-                f"Cannot read {name}_FILE '{file_path}': {exc.strerror or exc}"
-            ) from exc
-    return value
+# Shared with garmin-mcp-auth, which reads the same variables.
+_read_secret_env = token_utils.read_secret_env
 
 
 def load_credentials() -> tuple[str | None, str | None]:
@@ -454,7 +441,7 @@ def _parse_transport_config() -> tuple[str, str, int]:
     # Bind to loopback by default: the HTTP transport performs no authentication,
     # so a 0.0.0.0 default would expose full read/write access to the user's
     # Garmin account to the whole network. Opt in explicitly with GARMIN_MCP_HOST.
-    http_host = os.getenv("GARMIN_MCP_HOST", "127.0.0.1")
+    http_host = os.getenv("GARMIN_MCP_HOST", "").strip() or "127.0.0.1"
     http_port = int(os.getenv("GARMIN_MCP_PORT", "8000"))
     return transport, http_host, http_port
 
@@ -634,6 +621,12 @@ def init_api(email, password, tokenstore=None, tokenstore_base64=None, is_cn=Non
         # message hid all of that (#335).
         token_problem = token_utils.describe_token_failure(tokenstore, token_error)
 
+        # New tokens could not be saved here either, so do not spend a
+        # rate-limited password login on every server start.
+        if token_utils.describe_token_symlink(tokenstore, saving=True):
+            print(f"ERROR: {token_problem}\nThen restart your MCP client.\n", file=sys.stderr)
+            return None
+
         # The server never prompts for credentials; a TTY does not supply them.
         if not email or not password:
             print(
@@ -669,11 +662,10 @@ def init_api(email, password, tokenstore=None, tokenstore_base64=None, is_cn=Non
                 mfa_code = get_mfa()
                 garmin.resume_login(result2, mfa_code)
             # Save Oauth1 and Oauth2 token files to directory for next login
-            garmin.client.dump(tokenstore)
-            # Restrict the freshly written tokens to owner-only. These are
-            # ~6-month bearer credentials; the default umask would otherwise
-            # leave them world-readable on multi-user hosts.
-            token_utils.secure_token_dir(tokenstore)
+            # and restrict them to owner-only. These are ~6-month bearer
+            # credentials; the default umask would otherwise leave them
+            # world-readable on multi-user hosts.
+            token_utils.save_tokens(garmin.client, tokenstore)
             print(
                 f"Oauth tokens stored in '{tokenstore}' directory for future use. (first method)\n",
                 file=sys.stderr,
