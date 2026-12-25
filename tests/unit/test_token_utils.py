@@ -500,6 +500,65 @@ class TestDescribeTokenFailure:
 
         assert "Garmin rejected them" in message
 
+    @staticmethod
+    def _login_error(store, status):
+        """Run Garmin.login() against a mocked HTTP session returning `status`.
+
+        Exercises the real garminconnect profile-fetch path instead of a
+        hand-built exception chain.
+        """
+        from garminconnect import Garmin
+
+        garmin = Garmin()
+        garmin.client.load = lambda path: setattr(garmin.client, "di_token", "x")
+        garmin.client._token_expires_soon = lambda: False
+        garmin.client._refresh_session = lambda: None
+        response = MagicMock()
+        response.status_code = status
+        response.json.return_value = {"message": "nope"}
+        response.headers = {}
+        response.text = "nope"
+        response.content = b"nope"
+        session = MagicMock()
+        session.request.return_value = response
+        garmin.client._api_session = session
+        with patch("time.sleep", lambda seconds: None):
+            try:
+                garmin.login(tokenstore=str(store))
+            except Exception as error:  # noqa: BLE001 - returned for assertions
+                return error
+        raise AssertionError(f"login unexpectedly succeeded for HTTP {status}")
+
+    def test_login_401_from_mocked_session_counts_as_rejection(self, tmp_path):
+        """garminconnect 0.3.22: a 401 profile fetch is a token rejection."""
+        from garmin_mcp.token_utils import describe_token_failure
+
+        store = self._good_store(tmp_path)
+        error = self._login_error(store, 401)
+
+        message = describe_token_failure(str(store), error)
+
+        assert "Garmin rejected them" in message
+        assert "Could not reach Garmin Connect" not in message
+
+    def test_login_408_from_mocked_session_is_not_a_rejection(self, tmp_path):
+        """A wrapped 408 must not tell the user to re-authenticate.
+
+        garminconnect 0.3.22 wraps it as GarminConnectConnectionError
+        ("Login failed: Failed to retrieve social profile: HTTP 408")
+        around "API Error 408"; only 401/403 mean the tokens were rejected.
+        """
+        from garmin_mcp.token_utils import describe_token_failure
+
+        store = self._good_store(tmp_path)
+        error = self._login_error(store, 408)
+
+        message = describe_token_failure(str(store), error)
+
+        assert message.startswith("Could not reach Garmin Connect")
+        assert "Garmin rejected them" not in message
+        assert "--force-reauth" not in message
+
     def test_rate_limited(self, tmp_path):
         from garminconnect import GarminConnectTooManyRequestsError
         from garmin_mcp.token_utils import describe_token_failure
