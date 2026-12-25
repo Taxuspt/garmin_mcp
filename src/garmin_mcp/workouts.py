@@ -739,6 +739,63 @@ def _curate_workout_details(workout: dict) -> dict:
     return {k: v for k, v in details.items() if v is not None}
 
 
+def _calendar_workouts(
+        start_date: str, end_date: str) -> tuple[list[dict], str | None]:
+    """Return (scheduled workouts from the calendar feed, error text).
+
+    For some accounts Garmin's workoutScheduleSummariesScalar GraphQL
+    query leaves out entries dated today or earlier (#541), while the
+    monthly calendar feed still lists them. Later dates are not read:
+    GraphQL covers them. The feed does not say whether a workout was
+    completed, so its entries carry no "completed" field.
+    """
+    start = datetime.date.fromisoformat(start_date)
+    # One spare day, because the user's date can be ahead of the host's.
+    last_day = datetime.date.today() + datetime.timedelta(days=1)
+    end = min(datetime.date.fromisoformat(end_date), last_day)
+    if start > end:
+        return [], None
+
+    entries = []
+    errors = []
+    seen = set()
+    year, month = start.year, start.month
+    while (year, month) <= (end.year, end.month):
+        try:
+            feed = garmin_client.get_scheduled_workouts(year, month)
+            items = feed.get('calendarItems') if feed else []
+        except Exception as e:
+            # Other months and the GraphQL rows are still worth returning.
+            errors.append(f'{year}-{month:02d}: {e}')
+            items = []
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or item.get('itemType') != 'workout':
+                continue
+            day = item.get('date')
+            if not isinstance(day, str) or not start_date <= day <= end_date:
+                continue
+            # A month's feed can include days of the adjacent months.
+            entry_id = item.get('id')
+            if entry_id is not None and entry_id in seen:
+                continue
+            seen.add(entry_id)
+            entry = {
+                'date': day,
+                'scheduled_workout_id': entry_id,
+                'workout_uuid': item.get('workoutUuid'),
+                'workout_id': item.get('workoutId'),
+                'training_plan_id': item.get('trainingPlanId') or None,
+                'name': item.get('title'),
+                'sport': item.get('sportTypeKey'),
+            }
+            entries.append({k: v for k, v in entry.items() if v is not None})
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+
+    if errors:
+        return entries, 'Garmin calendar feed error: ' + '; '.join(errors)
+    return entries, None
+
+
 def _curate_scheduled_workout(scheduled: dict) -> dict:
     """Extract essential scheduled workout information from GraphQL response"""
     # GraphQL response has workout data at top level (not nested)
@@ -840,7 +897,16 @@ def _check_already_scheduled(
                 return True, None
     except Exception as e:
         error = str(e)
-    if error is None:
+    # GraphQL can leave out entries dated today or earlier without an error.
+    try:
+        calendar_rows, calendar_error = _calendar_workouts(
+            calendar_date, calendar_date)
+    except Exception as e:
+        calendar_rows, calendar_error = [], str(e)
+    if any(row.get('workout_id') == workout_id for row in calendar_rows):
+        return True, None
+    error = '; '.join(filter(None, [error, calendar_error]))
+    if not error:
         return False, None
     # Do not block a legitimate scheduling attempt when the pre-check fails,
     # but tell the caller that a duplicate was not ruled out.
@@ -1387,7 +1453,9 @@ def register_tools(app):
         """Get scheduled workouts between two dates with curated summary list
 
         Returns workouts that have been scheduled on the Garmin Connect calendar,
-        including their scheduled dates and completion status.
+        including their scheduled dates and completion status. An entry
+        without a "completed" field has unknown completion: it came from the
+        calendar feed, which does not report it.
 
         Args:
             start_date: Start date in YYYY-MM-DD format
@@ -1405,17 +1473,30 @@ def register_tools(app):
             error = _graphql_error_text(result)
             data = result.get("data") if isinstance(result, dict) else None
             scheduled = (data or {}).get("workoutScheduleSummariesScalar") or []
+            workouts = [_curate_scheduled_workout(s) for s in scheduled]
 
-            if error and not scheduled:
+            # Add entries that GraphQL left out. Its own rows win, because
+            # they have more detail.
+            seen = {w.get('scheduled_workout_id') for w in workouts} - {None}
+            calendar_rows, calendar_error = _calendar_workouts(
+                start_date, end_date)
+            workouts += [
+                w
+                for w in calendar_rows
+                if w.get('scheduled_workout_id') not in seen
+            ]
+            error = '; '.join(filter(None, [error, calendar_error]))
+
+            if error and not workouts:
                 return f"Error retrieving scheduled workouts: {error}"
-            if not scheduled:
+            if not workouts:
                 return f"No workouts scheduled between {start_date} and {end_date}."
 
-            # Curate the scheduled workout list
+            workouts.sort(key=lambda w: w.get("date") or "")
             curated = {
-                "count": len(scheduled),
+                "count": len(workouts),
                 "date_range": {"start": start_date, "end": end_date},
-                "scheduled_workouts": [_curate_scheduled_workout(s) for s in scheduled]
+                "scheduled_workouts": workouts,
             }
             if error:
                 curated["warning"] = f"The list may be incomplete. {error}"

@@ -3596,3 +3596,250 @@ async def test_schedule_tools_warn_when_duplicate_check_fails(
     assert entry["status"] == "success"
     assert "upstream timeout" in entry["warning"]
     mock_garmin_client.client.post.assert_called_once()
+
+
+def _calendar_feed(*items):
+    return {"calendarItems": list(items)}
+
+
+def _calendar_workout(entry_id, day, title="Easy Run", workout_id=111):
+    """Calendar feed item as Garmin returns it, without its null fields.
+
+    The ids and the title are made up.
+    """
+    return {
+        "id": entry_id,
+        "itemType": "workout",
+        "title": title,
+        "date": day,
+        "sportTypeKey": "running",
+        "workoutId": workout_id,
+        "trainingPlanId": 0,
+        "protectedWorkoutSchedule": False,
+        "phasedTrainingPlan": False,
+        "shareableEvent": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_scheduled_workouts_reads_past_days_from_calendar(
+    app_with_workouts, mock_garmin_client
+):
+    """Entries that GraphQL left out are read from the calendar feed"""
+    mock_garmin_client.query_garmin_graphql.return_value = {
+        "data": {"workoutScheduleSummariesScalar": []}
+    }
+    mock_garmin_client.get_scheduled_workouts.return_value = _calendar_feed(
+        _calendar_workout(901, "2024-01-10"),
+        _calendar_workout(902, "2024-01-12", title="Intervals", workout_id=222),
+        # Not a workout, and a workout outside the requested range.
+        {"id": 1, "itemType": "activity", "date": "2024-01-11"},
+        _calendar_workout(903, "2024-01-30"),
+    )
+
+    result = await app_with_workouts.call_tool(
+        "get_scheduled_workouts",
+        {"start_date": "2024-01-08", "end_date": "2024-01-15"},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["count"] == 2
+    first, second = data["scheduled_workouts"]
+    assert (first["date"], first["scheduled_workout_id"]) == ("2024-01-10", 901)
+    assert first["name"] == "Easy Run"
+    assert first["sport"] == "running"
+    assert first["workout_id"] == 111
+    assert "training_plan_id" not in first
+    assert second["name"] == "Intervals"
+    # The calendar feed does not report completion, so it is not guessed.
+    assert "completed" not in first
+    mock_garmin_client.get_scheduled_workouts.assert_called_once_with(2024, 1)
+
+
+@pytest.mark.asyncio
+async def test_get_scheduled_workouts_does_not_duplicate_graphql_entries(
+    app_with_workouts, mock_garmin_client
+):
+    """An entry present in both sources is returned once, with the GraphQL detail"""
+    mock_garmin_client.query_garmin_graphql.return_value = {
+        "data": {
+            "workoutScheduleSummariesScalar": [
+                {
+                    "scheduledWorkoutId": 901,
+                    "workoutId": 111,
+                    "workoutName": "Easy Run",
+                    "workoutType": "running",
+                    "scheduleDate": "2024-01-10",
+                    "associatedActivityId": 777,
+                }
+            ]
+        }
+    }
+    mock_garmin_client.get_scheduled_workouts.return_value = _calendar_feed(
+        _calendar_workout(901, "2024-01-10"),
+        _calendar_workout(902, "2024-01-09"),
+    )
+
+    result = await app_with_workouts.call_tool(
+        "get_scheduled_workouts",
+        {"start_date": "2024-01-08", "end_date": "2024-01-15"},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert [w["scheduled_workout_id"] for w in data["scheduled_workouts"]] == [902, 901]
+    by_id = {w["scheduled_workout_id"]: w for w in data["scheduled_workouts"]}
+    assert by_id[901]["completed"] is True
+    assert by_id[901]["activity_id"] == 777
+
+
+@pytest.mark.asyncio
+async def test_get_scheduled_workouts_reads_every_month_up_to_today(
+    app_with_workouts, mock_garmin_client
+):
+    mock_garmin_client.query_garmin_graphql.return_value = {
+        "data": {"workoutScheduleSummariesScalar": []}
+    }
+    mock_garmin_client.get_scheduled_workouts.return_value = _calendar_feed()
+
+    await app_with_workouts.call_tool(
+        "get_scheduled_workouts",
+        {"start_date": "2023-11-20", "end_date": "2024-01-05"},
+    )
+
+    months = [c.args for c in mock_garmin_client.get_scheduled_workouts.call_args_list]
+    assert months == [(2023, 11), (2023, 12), (2024, 1)]
+
+
+@pytest.mark.asyncio
+async def test_get_scheduled_workouts_skips_calendar_for_future_ranges(
+    app_with_workouts, mock_garmin_client
+):
+    mock_garmin_client.query_garmin_graphql.return_value = {
+        "data": {"workoutScheduleSummariesScalar": []}
+    }
+
+    result = await app_with_workouts.call_tool(
+        "get_scheduled_workouts",
+        {"start_date": "2999-01-01", "end_date": "2999-01-07"},
+    )
+
+    assert "No workouts scheduled" in result[0][0].text
+    mock_garmin_client.get_scheduled_workouts.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_scheduled_workouts_survives_calendar_failure(
+    app_with_workouts, mock_garmin_client
+):
+    """A calendar feed error must not hide what GraphQL returned"""
+    mock_garmin_client.query_garmin_graphql.return_value = {
+        "data": {
+            "workoutScheduleSummariesScalar": [
+                {
+                    "scheduledWorkoutId": 5,
+                    "workoutName": "Tempo",
+                    "scheduleDate": "2024-01-14",
+                }
+            ]
+        }
+    }
+    mock_garmin_client.get_scheduled_workouts.side_effect = Exception("API Error")
+
+    result = await app_with_workouts.call_tool(
+        "get_scheduled_workouts",
+        {"start_date": "2024-01-08", "end_date": "2024-01-15"},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["count"] == 1
+    assert data["scheduled_workouts"][0]["name"] == "Tempo"
+    assert "API Error" in data["warning"]
+
+
+@pytest.mark.asyncio
+async def test_get_scheduled_workouts_calendar_failure_is_not_empty(
+        app_with_workouts, mock_garmin_client):
+    """An unread calendar must not look like an empty one."""
+    mock_garmin_client.get_scheduled_workouts.side_effect = Exception('down')
+
+    result = await app_with_workouts.call_tool(
+        'get_scheduled_workouts',
+        {'start_date': '2024-01-08', 'end_date': '2024-01-15'},
+    )
+
+    text = result[0][0].text
+    assert text.startswith('Error retrieving scheduled workouts:')
+    assert 'down' in text
+
+
+@pytest.mark.asyncio
+async def test_get_scheduled_workouts_keeps_calendar_rows_on_graphql_error(
+        app_with_workouts, mock_garmin_client):
+    mock_garmin_client.query_garmin_graphql.return_value = {
+        'errors': [{'message': 'upstream timeout'}], 'data': None}
+    mock_garmin_client.get_scheduled_workouts.return_value = _calendar_feed(
+        _calendar_workout(901, '2024-01-10'))
+
+    result = await app_with_workouts.call_tool(
+        'get_scheduled_workouts',
+        {'start_date': '2024-01-08', 'end_date': '2024-01-15'},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data['count'] == 1
+    assert 'upstream timeout' in data['warning']
+
+
+@pytest.mark.asyncio
+async def test_get_scheduled_workouts_same_entry_in_two_month_feeds(
+        app_with_workouts, mock_garmin_client):
+    """A month's feed can include days of the adjacent months."""
+    mock_garmin_client.get_scheduled_workouts.return_value = _calendar_feed(
+        _calendar_workout(901, '2024-01-31'))
+
+    result = await app_with_workouts.call_tool(
+        'get_scheduled_workouts',
+        {'start_date': '2024-01-29', 'end_date': '2024-02-04'},
+    )
+
+    assert mock_garmin_client.get_scheduled_workouts.call_count == 2
+    assert json.loads(result[0][0].text)['count'] == 1
+
+
+SCHEDULE_CALLS = [
+    ('schedule_workout', {'workout_id': 111, 'calendar_date': '2024-01-15'}),
+    (
+        'schedule_workouts',
+        {'schedules': [{'workout_id': 111, 'calendar_date': '2024-01-15'}]},
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool, arguments', SCHEDULE_CALLS)
+async def test_schedule_tools_find_existing_entry_in_calendar(
+        app_with_workouts, mock_garmin_client, tool, arguments):
+    """An entry missing from GraphQL must not be scheduled twice."""
+    mock_garmin_client.get_scheduled_workouts.return_value = _calendar_feed(
+        _calendar_workout(901, '2024-01-15'))
+
+    result = await app_with_workouts.call_tool(tool, arguments)
+
+    assert 'already scheduled' in result[0][0].text
+    mock_garmin_client.client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool, arguments', SCHEDULE_CALLS)
+async def test_schedule_tools_warn_when_calendar_check_fails(
+        app_with_workouts, mock_garmin_client, tool, arguments):
+    mock_garmin_client.get_scheduled_workouts.side_effect = Exception('down')
+    mock_garmin_client.client.post.return_value = Mock(
+        status_code=200, json=Mock(return_value={'workoutScheduleId': 555}))
+
+    result = await app_with_workouts.call_tool(tool, arguments)
+
+    mock_garmin_client.client.post.assert_called_once()
+    data = json.loads(result[0][0].text)
+    entry = data['results'][0] if 'results' in data else data
+    assert 'down' in entry['warning']
