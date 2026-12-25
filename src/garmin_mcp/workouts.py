@@ -2,26 +2,11 @@
 Workout-related functions for Garmin Connect MCP Server
 """
 import json
-import re
 import sys
 import datetime
+from garmin_mcp.ids import validate_date as _validate_date, validate_id
 from garmin_mcp.workout_analysis import analyze_workout
 from typing import Any, Dict, List, Optional, Union
-
-_DATE_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
-
-
-def _validate_date(value: str, field: str = "date") -> str:
-    # fullmatch, because match() with $ lets a trailing newline through.
-    # fromisoformat rejects dates that don't exist (2026-02-30) but on 3.11+
-    # also accepts other ISO forms (20261014), so it can't replace the regex.
-    if isinstance(value, str) and _DATE_RE.fullmatch(value):
-        try:
-            datetime.date.fromisoformat(value)
-            return value
-        except ValueError:
-            pass
-    raise ValueError(f"Invalid {field} {value!r}: expected YYYY-MM-DD")
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -958,7 +943,7 @@ def register_tools(app):
                 describes) instead of the simplified summary, which leaves fields out.
         """
         try:
-            workout_id_str = str(workout_id)
+            workout_id_str = validate_id(str(workout_id), "workout_id")
             # Detect if this is a UUID (contains dashes) or numeric ID
             is_uuid = '-' in workout_id_str
 

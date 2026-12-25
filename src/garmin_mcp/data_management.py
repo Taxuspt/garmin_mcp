@@ -6,6 +6,7 @@ import math
 import datetime
 from typing import Any, Dict, List, Optional, Union
 
+from garmin_mcp.ids import validate_date
 from garmin_mcp.local_time import resolve_local_time
 
 # The garmin_client will be set by the main file
@@ -141,6 +142,7 @@ def register_tools(app):
             timestamp: Timestamp in YYYY-MM-DDThh:mm:ss.sss format
         """
         try:
+            validate_date(cdate, "cdate")
             result = garmin_client.add_hydration_data(
                 value_in_ml=value_in_ml,
                 cdate=cdate,
