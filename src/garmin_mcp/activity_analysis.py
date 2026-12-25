@@ -15,6 +15,7 @@ import datetime
 import gzip
 import io
 import json
+import math
 import os
 import zipfile
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
@@ -1593,6 +1594,24 @@ def _record_seconds(records: List[Dict]) -> List[int]:
     return [_held_seconds(gap) for gap in _record_gaps_s(records)]
 
 
+def _seconds_by_timestamp(records: List[Dict], timer_stops: List) -> Dict[str, int]:
+    """Seconds covered by the records of each timestamp, at least 1.
+
+    When several records share a timestamp, only the last has its seconds in
+    _record_seconds. A record is not held past a timer stop, so a pause counts
+    as one even if it is shorter than _MAX_RECORD_GAP_S.
+    """
+    seconds = {}
+    for rec, held in zip(records, _record_seconds(records)):
+        if held > 1:
+            start = _parse_fit_timestamp(rec["timestamp"])
+            for stop in timer_stops:
+                if stop and stop >= start:
+                    held = min(held, int((stop - start).total_seconds()))
+        seconds[rec["timestamp"]] = held or 1
+    return seconds
+
+
 # ---------------------------------------------------------------------------
 # Grade derivation (devices that don't write the record `grade` field)
 # ---------------------------------------------------------------------------
@@ -2326,6 +2345,8 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
     records: List[Dict] = []
     # (shift, number of records parsed before it) -- to fill derived grades
     shift_record_counts: List[tuple] = []
+    # When the timer stopped, to tell a short pause from slow sampling
+    timer_stops: List[Optional[datetime.datetime]] = []
     # R-R intervals from the FIT 'hrv' message type, paired with the timestamp
     # of the most recent record message so we can bucket them per lap later.
     # Requires "Log HRV" enabled on the watch AND a chest strap paired.
@@ -2404,6 +2425,8 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
         # ------------------------------------------------------------------
         elif msg_type == "event":
             event_type = _get_field(message, "event")
+            if event_type == "timer" and str(_get_field(message, "event_type")).startswith("stop"):
+                timer_stops.append(_parse_fit_timestamp(_get_field(message, "timestamp")))
             if event_type in ("rear_gear_change", "front_gear_change", "gear_change"):
                 gear_data_raw = _get_field(message, "gear_change_data", "data")
                 timestamp = _get_field(message, "timestamp")
@@ -2608,7 +2631,8 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
     # Raw R-R array only included when include_records=True (can be large).
     # Per-lap average power for activities whose lap message has no native
     # avg_power field (e.g. running with a wrist / Connect IQ power source).
-    # Reuse the same time-window bucketing as HRV, averaging record power_w.
+    # Reuse the same time-window bucketing as HRV, averaging record power_w
+    # over the seconds each record covers.
     if records and any("avg_power_w" not in lap for lap in laps):
         import datetime as _dt2
 
@@ -2620,6 +2644,7 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
             except (ValueError, TypeError):
                 return None
 
+        held_s = _seconds_by_timestamp(records, timer_stops)
         rec_pw = []
         for r in records:
             pw = r.get("power_w")
@@ -2627,7 +2652,7 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
                 continue
             ts_dt = _parse_iso_pw(r.get("timestamp"))
             if ts_dt is not None:
-                rec_pw.append((ts_dt, float(pw)))
+                rec_pw.append((ts_dt, float(pw), held_s[r["timestamp"]]))
 
         if rec_pw:
             for lap in laps:
@@ -2639,7 +2664,7 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
                     continue
                 lap_end = lap_start + _dt2.timedelta(seconds=float(elapsed))
                 vals = []
-                for ts_dt, pw in rec_pw:
+                for ts_dt, pw, held in rec_pw:
                     a, b, t = lap_start, lap_end, ts_dt
                     if a.tzinfo and not t.tzinfo:
                         t = t.replace(tzinfo=a.tzinfo)
@@ -2647,10 +2672,14 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
                         a = a.replace(tzinfo=t.tzinfo)
                         b = b.replace(tzinfo=t.tzinfo)
                     if a <= t < b:
-                        vals.append(pw)
+                        # The last record can be held past the end of the lap,
+                        # which need not fall on a whole second.
+                        inside = math.ceil((b - t).total_seconds())
+                        vals.append((pw, min(held, inside)))
                 if vals:
-                    lap["avg_power_w"] = round(sum(vals) / len(vals))
-                    lap["max_power_w"] = round(max(vals))
+                    total_s = sum(held for _, held in vals)
+                    lap["avg_power_w"] = round(sum(pw * held for pw, held in vals) / total_s)
+                    lap["max_power_w"] = round(max(pw for pw, _ in vals))
 
     # Also compute per-lap HRV by bucketing R-R intervals by timestamp.
     if rr_pairs:
