@@ -88,6 +88,10 @@
       "description": "Add a new weight measurement with specific timestamps"
     },
     {
+      "name": "analyze_swim_activity",
+      "description": "Analyse a pool swim lap by lap: pace, strokes per length and SWOLF."
+    },
+    {
       "name": "count_activities",
       "description": "Get total count of activities in the user's Garmin account"
     },
@@ -162,6 +166,10 @@
     {
       "name": "download_workout",
       "description": "Download a workout as a FIT file"
+    },
+    {
+      "name": "estimate_css",
+      "description": "Estimate critical swim speed (CSS) from recent pool swims."
     },
     {
       "name": "get_acclimation",

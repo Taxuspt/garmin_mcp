@@ -3069,6 +3069,82 @@ def register_tools(app):
             return f"Error downloading FIT data for activity {activity_id}: {str(e)}"
 
     @app.tool()
+    async def analyze_swim_activity(activity_id: Union[int, str], include_lengths: bool = False) -> str:
+        """Analyse a pool swim lap by lap: pace, strokes per length and SWOLF.
+
+        Rest laps are listed with their duration. by_workout_step groups the
+        swim laps by the structured-workout step they belong to, so prescribed
+        and swum paces can be compared.
+
+        A drill entry added at the end to make up lengths the watch missed is
+        recorded by Garmin as impossibly fast lengths; it is reported as a
+        distance_correction and counted in recorded_distance_m, but not in
+        pace or SWOLF. Laps where one length took much longer than the others
+        are flagged possible_missed_length.
+
+        Args:
+            activity_id: A lap_swimming activity ID
+            include_lengths: Also return each length (default false)
+        """
+        try:
+            from garmin_mcp.swim_analysis import analyze_laps
+            splits = garmin_client.get_activity_splits(int(activity_id))
+            if not splits or not splits.get("lapDTOs"):
+                return f"No laps found for activity {activity_id}."
+            result = analyze_laps(splits, include_lengths)
+            if not result["summary"]["swim_distance_m"]:
+                return f"Activity {activity_id} has no pool lengths; is it a lap_swimming activity?"
+            return json.dumps({"activity_id": int(activity_id), **result}, indent=2)
+        except Exception as e:
+            return f"Error analysing swim activity: {str(e)}"
+
+    @app.tool()
+    async def estimate_css(num_activities: int = 10) -> str:
+        """Estimate critical swim speed (CSS) from recent pool swims.
+
+        Uses clean continuous freestyle laps of 100 m or more (no drills,
+        mixed strokes, distance corrections or possible missed lengths):
+        - critical_speed_fit (preferred): distance = CS * time + D' over the
+          best effort at each distance; needs one effort of 300 m or more.
+        - riegel_extrapolation otherwise: from the best effort (150 m+ preferred)
+          predicts 200 m and 400 m times with Riegel's fatigue law (exponent
+          1.05, range 1.03-1.08) and applies CSS = (T400 - T200) / 2. Works with
+          ordinary 100-200 m repeats.
+        per_activity gives one Riegel estimate per session to follow the trend.
+
+        These are estimates from training laps, not a measured CSS: an effort
+        that was not near-maximal gives a slower CSS, and 100 m efforts tend
+        to give a faster one. Say so when using the result, e.g. as
+        create_swim_workout's css_seconds_per_100m.
+
+        Args:
+            num_activities: Recent lap_swimming activities to read (default 10, max 30)
+        """
+        try:
+            from garmin_mcp.swim_analysis import estimate_css as _estimate
+            num_activities = max(1, min(int(num_activities), 30))
+            activities = garmin_client.get_activities(0, num_activities * 2, activitytype="swimming") or []
+            pool = [a for a in activities
+                    if str((a.get("activityType") or {}).get("typeKey", "")) == "lap_swimming"][:num_activities]
+            if not pool:
+                return "No lap_swimming activities found."
+            inputs, failed = [], []
+            for activity in pool:
+                activity_id = activity.get("activityId")
+                try:
+                    inputs.append({"activity_id": activity_id,
+                                   "date": (activity.get("startTimeLocal") or "")[:10],
+                                   "splits": garmin_client.get_activity_splits(activity_id)})
+                except Exception as e:
+                    failed.append({"activity_id": activity_id, "error": str(e)})
+            result = _estimate(inputs)
+            if failed:
+                result["failed_activities"] = failed
+            return json.dumps(result, indent=2)
+        except Exception as e:
+            return f"Error estimating CSS: {str(e)}"
+
+    @app.tool()
     async def get_power_duration_curve(
         num_activities: int = 20,
         activity_type: str = "cycling",
