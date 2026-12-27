@@ -1,12 +1,19 @@
 """Pure workout accounting. Garmin estimates are deliberately not used."""
 import math
 
+from garmin_mcp.swim_enums import ENUM_FIELDS, check_enum_block
+
 
 def block(value):
     return value if isinstance(value, dict) else {}
 
 
-def analyze_workout(workout, expected_distance_m=None):
+def analyze_workout(workout, expected_distance_m=None, allow_trailing_rest=False):
+    """Lint a workout DTO and total its steps.
+
+    allow_trailing_rest downgrades TRAILING_REST to "info" for workouts that
+    end on a rest on purpose.
+    """
     totals = dict(total_distance_m=0, total_rest_s=0, total_timed_duration_s=0,
                   open_ended_step_count=0)
     issues = []
@@ -49,6 +56,9 @@ def analyze_workout(workout, expected_distance_m=None):
                 last = walk(nested, p + ".workoutSteps", multiplier * int(n), orders, sport)
                 continue
             last = step
+            for field in ENUM_FIELDS:
+                if isinstance(step.get(field), dict):
+                    issues.extend(check_enum_block(field, step[field], p, repair=False))
             condition = block(step.get("endCondition"))
             key = condition.get("conditionTypeKey") or {1: "lap.button", 2: "time", 3: "distance"}.get(condition.get("conditionTypeId"))
             rest = block(step.get("stepType")).get("stepTypeId") == 5 or block(step.get("stepType")).get("stepTypeKey") == "rest"
@@ -88,8 +98,9 @@ def analyze_workout(workout, expected_distance_m=None):
         duration_complete = distance_complete = False
     for i, segment in enumerate(segments):
         path = f"workoutSegments[{i}]"
-        # Garmin returns "poolLength": null on every segment; only a value is lost.
-        if segment.get("poolLength") is not None:
+        # Garmin returns "poolLength": null on every segment, and discards a
+        # segment value; only a value that differs from the workout's is lost.
+        if segment.get("poolLength") is not None and segment.get("poolLength") != workout.get("poolLength"):
             issue("SEGMENT_POOL_LENGTH", path + ".poolLength", "Garmin discards segment pool length; set it on the workout")
         orders = []
         steps = segment.get("workoutSteps") or []
@@ -102,10 +113,16 @@ def analyze_workout(workout, expected_distance_m=None):
         if orders != list(range(1, len(orders) + 1)):
             issue("STEP_ORDER", path, "Expected unique contiguous preorder stepOrder starting at 1", "error")
         if last and (last.get("stepType") or {}).get("stepTypeKey") == "rest":
-            issue("TRAILING_REST", path, "Segment ends with rest")
+            issue("TRAILING_REST", path, "Segment ends with rest", "info" if allow_trailing_rest else "warning")
     if expected_distance_m is not None and not math.isclose(totals["total_distance_m"], expected_distance_m, abs_tol=0.01):
         issue("DISTANCE_MISMATCH", "workoutSegments", f"Expected {expected_distance_m} m; calculated {totals['total_distance_m']} m", "error")
     totals.update(distance_complete=distance_complete,
                   computed_duration_s=duration if duration_complete else None,
                   duration_method="timed steps plus distance / mean pace-target speed; null if any step is unknown")
+    estimate = workout.get("estimatedDistanceInMeters")
+    if isinstance(estimate, (int, float)) and not isinstance(estimate, bool) and estimate > 0:
+        # Observed on stored pool workouts: Garmin adds 1 m per second of rest.
+        modelled = totals["total_distance_m"] + totals["total_rest_s"]
+        totals["garmin_estimated_distance_m"] = estimate
+        totals["garmin_estimate_matches_distance_plus_rest"] = math.isclose(estimate, modelled, abs_tol=0.5)
     return dict(valid=not any(x["severity"] == "error" for x in issues), totals=totals, issues=issues)

@@ -604,6 +604,10 @@
       "description": "Get detailed information for a specific workout"
     },
     {
+      "name": "get_workout_types",
+      "description": "List Garmin's workout dictionaries: step, end condition, target,"
+    },
+    {
       "name": "get_workouts",
       "description": "Get all workouts with curated summary list"
     },

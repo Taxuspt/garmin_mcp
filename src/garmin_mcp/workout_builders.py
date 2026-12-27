@@ -584,21 +584,44 @@ def register_tools(app):
 
     @app.tool()
     async def create_swim_workout(name: str, steps: List[Dict[str, Any]], pool_length_m: float = 25,
-                                  css_seconds_per_100m: Optional[float] = None) -> str:
+                                  css_seconds_per_100m: Optional[float] = None,
+                                  description: Optional[str] = None) -> str:
         """Create a pool workout using typed SwimmingWorkout validation.
 
         steps are ExecutableStepDTO / RepeatGroupDTO objects, as in
         workout://templates/swim-pool. Orders are assigned automatically.
-        CSS is an absolute seconds/100 m pace (120 = 2:00/100 m), applied
-        to distance steps as pace.zone speeds; it is not a device CSS offset.
+
+        Pace targets (all optional):
+        - css_seconds_per_100m: absolute CSS pace (120 = 2:00/100 m). It is the
+          default pace.zone target for distance steps with no target of their
+          own. It is not an offset from the watch's CSS setting.
+        - Per step, pace_seconds_per_100m: absolute pace, a number or a
+          [fast, slow] range, e.g. [110, 120].
+        - Per step, css_percent: percent of CSS speed, a number or a range,
+          e.g. 70 or [60, 70]. 70 at CSS 120 s means 120/0.70 = 171 s/100 m.
+          Needs css_seconds_per_100m.
+        - Per step, apply_css: false keeps a distance step without a pace target.
+        - A step's own targetType is never overwritten.
+
+        Per step, stroke and equipment accept names instead of full blocks:
+        stroke free/back/breast/fly/drill/any, equipment fins/kickboard/
+        paddles/pull_buoy/snorkel. See workout://reference/structure.
+
+        description: optional workout notes shown in Garmin Connect.
         Creates immediately when called; no confirm argument is required.
+        Returns warnings for unmapped stroke/equipment IDs and lint findings.
         """
         try:
             from garmin_mcp.swimming import build_swim_json
-            payload = build_swim_json(name, steps, pool_length_m, css_seconds_per_100m)
+            warnings: list = []
+            payload = build_swim_json(name, steps, pool_length_m, css_seconds_per_100m,
+                                      description=description, warnings=warnings)
             result = garmin_client.upload_workout(payload)
-            return json.dumps({"status": "success", "workout_id": result.get("workoutId"),
-                               "name": result.get("workoutName")})
+            response = {"status": "success", "workout_id": result.get("workoutId"),
+                        "name": result.get("workoutName")}
+            if warnings:
+                response["warnings"] = warnings
+            return json.dumps(response)
         except Exception as e:
             return f"Error creating swim workout: {e}"
 

@@ -25,12 +25,12 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server registers **166 tools** across 17 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
+This MCP server registers **167 tools** across 17 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
 
 - ✅ Activity Management (23 tools) - includes write tools for type, description, event type, perceived effort, feel, and exercise sets
 - ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools and a compact lifestyle log over a date range
 - ✅ Training & Performance (20 tools) - includes CTL/ATL/TSB, HRV, VO2 max, respiration trends, and power zones / FTP updates
-- ✅ Workouts (16 tools) - includes rescheduling workouts and validating workout structure
+- ✅ Workouts (17 tools) - includes rescheduling workouts, validating workout structure and listing Garmin's workout type IDs
 - ✅ Devices (7 tools) - includes sending a workout to a device
 - ✅ Gear Management (3 tools)
 - ✅ Weight Tracking (5 tools)
@@ -160,7 +160,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 166 tools by default, which is a lot of context for an
+This server registers 167 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -182,7 +182,7 @@ stops the server at startup with the list of known profiles.
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 56 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends |
 | `activities` | 42 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
-| `workouts` | 29 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
+| `workouts` | 30 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
 | `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |
 
@@ -1326,22 +1326,37 @@ uv tool install --python 3.12 --force .
 
 Read `workout://templates/swim-pool` for a 1000 m workout in a 25 m pool,
 including warmup, drill rounds, repeated main intervals, timed rests and cooldown.
-`workout://reference/structure` documents stroke/equipment IDs, distance units and
-open (`lap.button`) rests. Set `poolLength` and `poolLengthUnit` on the workout;
-Garmin discards segment-level pool length.
+`workout://reference/structure` documents stroke/equipment IDs, distance units,
+step shorthands and open (`lap.button`) rests. Set `poolLength` and
+`poolLengthUnit` on the workout; Garmin discards segment-level pool length.
 
-`create_swim_workout` accepts a name, DTO steps, pool length in meters and an
-optional **absolute** `css_seconds_per_100m` pace. For example, 120 means 2:00/100 m
-and serializes as a `pace.zone` speed of 0.833333 m/s, not a device-relative CSS
-offset. The typed library model's default swim sport ID is overridden explicitly.
+Every ID/key map the validators use is Garmin's own dictionary
+(`garmin_workout_types.py`, a snapshot of `/workout-service/workout/types`): step,
+sport, end condition and target types, and for swimming all ten strokes
+(including individual medley and mixed), five equipment types, drill types
+(kick, pull, drill) and swim instructions. A known ID with a missing key gets its
+key filled in; a contradicting key is rejected; an ID outside the snapshot is
+uploaded with a warning. `get_workout_types` returns the live list and what
+changed since the snapshot.
+
+`create_swim_workout` accepts a name, DTO steps, pool length in meters, an
+optional **absolute** `css_seconds_per_100m` pace and an optional `description`.
+120 means 2:00/100 m and serializes as a `pace.zone` speed of 0.833333 m/s, not a
+device-relative CSS offset. CSS is the default target for distance steps with no
+target of their own; it never overwrites a step's own target. Per step you can set:
+
+| Field | Meaning |
+|---|---|
+| `css_percent` | Percent of CSS speed, number or range: 70 at CSS 120 s = 171 s/100 m |
+| `css_offset_seconds` | Seconds added to CSS, number or range: `5` = CSS + 5 s/100 m |
+| `pace_seconds_per_100m` | Absolute pace, number or `[fast, slow]` range |
+| `apply_css: false` | Leave this distance step without a pace target |
+| `stroke`, `equipment`, `drill_type` | Names (`free`, `im`, `pull_buoy`, `kick`, ...) instead of full blocks |
 
 Before scheduling, fetch the workout and call `validate_workout_structure` with
-`expected_distance_m`. Distance/rest totals expand nested repeat groups and remain
-separate from Garmin's estimated distance. Open steps and distance steps without
-pace targets prevent a complete duration estimate. Trailing rests are warnings,
-not automatic failures. The tool does not infer intended distance from the name.
-
-Pool fields were reported verified by the contributor in Garmin Connect. This
-port has mocked MCP and unit coverage; an attempted new live round-trip returned
-connector errors, so device receipt and the new wrapper's live round-trip are
-not claimed as verified.
+`expected_distance_m` (a mismatch is an error). Distance/rest totals expand nested
+repeat groups. Garmin's estimated distance is not a step sum: on stored pool
+workouts it has matched distance plus 1 m per second of rest, which the lint
+reports. Open steps and distance steps without pace targets prevent a complete
+duration estimate. Trailing rests are warnings, or `info` with
+`allow_trailing_rest=true`.

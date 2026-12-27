@@ -1,6 +1,10 @@
 import pytest
-from garmin_mcp.swimming import build_swim_json, pool_template
+from garmin_mcp.swimming import build_swim_json, distance_step, pool_template, repeat, rest_step
 from garmin_mcp.workout_analysis import analyze_workout
+
+
+def steps_of(workout):
+    return workout["workoutSegments"][0]["workoutSteps"]
 
 
 def test_template_and_css():
@@ -8,8 +12,8 @@ def test_template_and_css():
     assert analyze_workout(payload)["totals"]["total_distance_m"] == 1000
     assert payload["poolLength"] == 25
     assert payload["sportType"]["sportTypeId"] == 4
-    payload = build_swim_json("CSS", payload["workoutSegments"][0]["workoutSteps"], css_seconds_per_100m=120)
-    assert payload["workoutSegments"][0]["workoutSteps"][0]["targetValueOne"] == pytest.approx(100/120)
+    payload = build_swim_json("CSS", steps_of(payload), css_seconds_per_100m=120)
+    assert steps_of(payload)[0]["targetValueOne"] == pytest.approx(100/120)
     assert analyze_workout(payload)["totals"]["computed_duration_s"] == pytest.approx(1320)
 
 
@@ -17,3 +21,108 @@ def test_template_and_css():
 def test_invalid_css(value):
     with pytest.raises(ValueError):
         build_swim_json("test", [{}], css_seconds_per_100m=value)
+
+
+def test_global_css_does_not_overwrite_explicit_target():
+    own = distance_step(100)
+    own.update(targetType={"workoutTargetTypeId": 6, "workoutTargetTypeKey": "pace.zone"},
+               targetValueOne=0.7, targetValueTwo=0.75)
+    out = steps_of(build_swim_json("t", [own, distance_step(100)], css_seconds_per_100m=100))
+    assert (out[0]["targetValueOne"], out[0]["targetValueTwo"]) == (0.7, 0.75)
+    assert out[1]["targetValueOne"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("percent", [60, 70, 80, 90])
+def test_css_percent(percent):
+    step = {**distance_step(100), "css_percent": percent}
+    out = steps_of(build_swim_json("t", [step], css_seconds_per_100m=120))[0]
+    expected = 100 / (120 / (percent / 100))
+    assert out["targetValueOne"] == out["targetValueTwo"] == pytest.approx(expected)
+    assert "css_percent" not in out
+
+
+def test_css_percent_range_and_absolute_pace():
+    a = {**distance_step(100), "css_percent": [80, 70]}
+    b = {**distance_step(100), "pace_seconds_per_100m": [120, 110]}
+    out = steps_of(build_swim_json("t", [a, b], css_seconds_per_100m=120))
+    assert out[0]["targetValueOne"] == pytest.approx(0.7 * 100 / 120)   # slower first
+    assert out[0]["targetValueTwo"] == pytest.approx(0.8 * 100 / 120)
+    assert out[1]["targetValueOne"] == pytest.approx(100 / 120)
+    assert out[1]["targetValueTwo"] == pytest.approx(100 / 110)
+
+
+def test_css_percent_needs_css_and_no_conflicts():
+    with pytest.raises(ValueError, match="needs css"):
+        build_swim_json("t", [{**distance_step(100), "css_percent": 70}])
+    with pytest.raises(ValueError, match="not both"):
+        build_swim_json("t", [{**distance_step(100), "css_percent": 70, "pace_seconds_per_100m": 100}],
+                        css_seconds_per_100m=100)
+    explicit = {**distance_step(100), "pace_seconds_per_100m": 100,
+                "targetType": {"workoutTargetTypeId": 4, "workoutTargetTypeKey": "heart.rate.zone"}}
+    with pytest.raises(ValueError, match="explicit targetType"):
+        build_swim_json("t", [explicit])
+
+
+def test_apply_css_false_and_shorthand_strokes():
+    drill = distance_step(50)
+    drill.pop("strokeType")
+    drill.update(stroke="drill", equipment="fins", apply_css=False)
+    out = steps_of(build_swim_json("t", [drill], css_seconds_per_100m=100))[0]
+    assert out["targetType"]["workoutTargetTypeId"] == 1
+    assert out["strokeType"] == {"strokeTypeId": 4, "strokeTypeKey": "drill", "displayOrder": 4}
+    assert out["equipmentType"]["equipmentTypeKey"] == "fins"
+    assert not {"stroke", "equipment", "apply_css"} & set(out)
+
+
+def test_drill_and_any_stroke_steps():
+    assert distance_step(25, stroke=4)["strokeType"]["strokeTypeKey"] == "drill"
+    assert distance_step(25, stroke=1)["strokeType"]["strokeTypeKey"] == "any_stroke"
+
+
+def test_shorthand_inside_repeat_and_on_repeat():
+    inner = {**distance_step(100), "css_percent": 90}
+    out = steps_of(build_swim_json("t", [repeat(3, [inner, rest_step(15)])], css_seconds_per_100m=100))
+    assert out[0]["workoutSteps"][0]["targetValueOne"] == pytest.approx(0.9)
+    with pytest.raises(ValueError, match="inside the repeat"):
+        build_swim_json("t", [{**repeat(2, [distance_step(50)]), "css_percent": 80}], css_seconds_per_100m=100)
+
+
+def test_description_propagates():
+    workout = build_swim_json("t", [distance_step(100)], description="Foco no catch")
+    assert workout["description"] == "Foco no catch"
+    assert "description" not in build_swim_json("t", [distance_step(100)])
+
+
+def test_warnings_collected():
+    warnings = []
+    build_swim_json("t", [distance_step(100), rest_step(20)], warnings=warnings)
+    assert any("Segment ends with rest" in w for w in warnings)
+
+
+def test_expected_distance_mismatch_is_still_an_error():
+    result = analyze_workout(build_swim_json("t", [distance_step(100)]), expected_distance_m=200)
+    assert not result["valid"]
+    assert result["issues"][-1]["code"] == "DISTANCE_MISMATCH"
+
+
+def test_css_offset_seconds():
+    a = {**distance_step(100), "css_offset_seconds": 5}
+    b = {**distance_step(100), "css_offset_seconds": [-3, 10]}
+    out = steps_of(build_swim_json("t", [a, b], css_seconds_per_100m=115))
+    assert out[0]["targetValueOne"] == pytest.approx(100 / 120)
+    assert out[1]["targetValueOne"] == pytest.approx(100 / 125)   # slower first
+    assert out[1]["targetValueTwo"] == pytest.approx(100 / 112)
+    with pytest.raises(ValueError, match="needs css"):
+        build_swim_json("t", [{**distance_step(100), "css_offset_seconds": 5}])
+    with pytest.raises(ValueError, match="only one"):
+        build_swim_json("t", [{**distance_step(100), "css_offset_seconds": 5, "css_percent": 80}],
+                        css_seconds_per_100m=100)
+
+
+def test_drill_type_shorthand_sets_drill_stroke():
+    kick = distance_step(50)
+    kick.pop("strokeType")
+    kick.update(drill_type="kick", equipment="kickboard")
+    out = steps_of(build_swim_json("t", [kick]))[0]
+    assert out["drillType"] == {"drillTypeId": 1, "drillTypeKey": "kick", "displayOrder": 1}
+    assert out["strokeType"]["strokeTypeKey"] == "drill"
