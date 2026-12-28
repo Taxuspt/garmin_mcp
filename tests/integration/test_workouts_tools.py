@@ -2063,8 +2063,8 @@ async def test_get_garmin_coach_workouts_rejects_invalid_date(
     )
 
     assert result[0][0].text == (
-        "Error retrieving Garmin Coach workouts: Invalid calendar_date "
-        "'2024-01-15-invalid': expected YYYY-MM-DD"
+        "Error retrieving Garmin Coach workouts: Invalid calendar_date: "
+        "expected YYYY-MM-DD"
     )
     mock_garmin_client.query_garmin_graphql.assert_not_called()
 

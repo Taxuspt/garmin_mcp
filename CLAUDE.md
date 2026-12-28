@@ -59,6 +59,7 @@ src/garmin_mcp/
 ├── gear_management.py          # Gear tracking
 ├── health_wellness.py          # Health metrics (steps, HR, sleep, etc.)
 ├── http_auth.py                # Bearer authentication for HTTP transports
+├── ids.py                      # Strict checks for ids and dates used in URL paths
 ├── local_time.py               # Local time zone handling for timestamps
 ├── nutrition.py                # Nutrition and food logging
 ├── swimming.py                 # Pool swim workout construction
@@ -87,6 +88,7 @@ tests/
 │   ├── test_courses_tools.py
 │   ├── test_ecg_tools.py
 │   ├── test_health_wellness_tools.py
+│   ├── test_id_validation_tools.py
 │   ├── test_nutrition_tools.py
 │   ├── test_other_modules_tools.py
 │   ├── test_preview_cycling_workout.py
