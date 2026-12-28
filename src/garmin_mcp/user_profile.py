@@ -115,7 +115,18 @@ def configure(client):
 
 def register_tools(app):
     """Register all user profile tools with the MCP server app"""
-    
+
+    @app.tool()
+    async def get_server_version() -> str:
+        """Report which build of this MCP server is running.
+
+        Returns the package version, the git commit SHA (from the container's
+        GARMIN_MCP_GIT_SHA build argument, or the source checkout), and the
+        garminconnect, mcp and Python versions. Local only: never calls Garmin.
+        """
+        from garmin_mcp.version_info import server_version
+        return json.dumps(server_version(), indent=2)
+
     @app.tool()
     async def get_full_name() -> str:
         """Get user's full name from profile"""

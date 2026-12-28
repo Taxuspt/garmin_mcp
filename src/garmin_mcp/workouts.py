@@ -1,11 +1,13 @@
 """
 Workout-related functions for Garmin Connect MCP Server
 """
+import asyncio
 import json
 import re
 import sys
 import datetime
 from garmin_mcp.workout_analysis import analyze_workout
+from garmin_mcp.safe_upload import upload_workout_safely
 from typing import Any, Dict, List, Optional, Union
 
 _DATE_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
@@ -1182,7 +1184,7 @@ def register_tools(app):
             _validate_target_type_steps(workout_data)
 
             # Pass dict directly - library handles conversion
-            result = garmin_client.upload_workout(workout_data)
+            result = upload_workout_safely(garmin_client, workout_data)
 
             # Curate the response
             if isinstance(result, dict):
@@ -1190,7 +1192,8 @@ def register_tools(app):
                     "status": "success",
                     "workout_id": result.get('workoutId'),
                     "name": result.get('workoutName'),
-                    "message": "Workout uploaded successfully"
+                    "message": "Workout uploaded successfully",
+                    "upload_recovery": result.get("upload_recovery"),
                 }
                 # Remove None values
                 curated = {k: v for k, v in curated.items() if v is not None}
@@ -1243,13 +1246,14 @@ def register_tools(app):
                 _normalize_workout_steps(workout_data)
                 _validate_end_condition_steps(workout_data)
                 _validate_target_type_steps(workout_data)
-                result = garmin_client.upload_workout(workout_data)
+                result = upload_workout_safely(garmin_client, workout_data)
                 if isinstance(result, dict):
                     entry = {
                         "status": "success",
                         "workout_id": result.get('workoutId'),
                         "name": result.get('workoutName'),
-                        "message": "Workout uploaded successfully"
+                        "message": "Workout uploaded successfully",
+                        "upload_recovery": result.get("upload_recovery"),
                     }
                     results.append({k: v for k, v in entry.items() if v is not None})
                 else:
@@ -1383,32 +1387,48 @@ def register_tools(app):
         }, indent=2)
 
     @app.tool()
-    async def get_scheduled_workouts(start_date: str, end_date: str) -> str:
+    async def get_scheduled_workouts(start_date: str, end_date: str,
+                                     expect_scheduled_workout_ids: Optional[List[int]] = None) -> str:
         """Get scheduled workouts between two dates with curated summary list
 
         Returns workouts that have been scheduled on the Garmin Connect calendar,
         including their scheduled dates and completion status.
 
+        The listing is eventually consistent: an entry scheduled a few seconds
+        ago can be missing (observed right after schedule_workout). The
+        scheduled_workout_id a schedule tool returns is the proof of the write.
+        To confirm, pass those IDs as expect_scheduled_workout_ids: the range is
+        re-read up to 3 times over about 6 s until they appear, and any still
+        missing are listed in missing_scheduled_workout_ids.
+
         Args:
             start_date: Start date in YYYY-MM-DD format
             end_date: End date in YYYY-MM-DD format
+            expect_scheduled_workout_ids: Optional IDs that should be in this range
         """
         try:
             _validate_date(start_date, "start_date")
             _validate_date(end_date, "end_date")
+            expected = {int(i) for i in expect_scheduled_workout_ids or []}
             # Query for scheduled workouts using GraphQL
             query = {
                 "query": f'query{{workoutScheduleSummariesScalar(startDate:"{start_date}", endDate:"{end_date}")}}'
             }
-            result = garmin_client.query_garmin_graphql(query)
-
-            error = _graphql_error_text(result)
-            data = result.get("data") if isinstance(result, dict) else None
-            scheduled = (data or {}).get("workoutScheduleSummariesScalar") or []
+            attempts = 0
+            while True:
+                attempts += 1
+                result = garmin_client.query_garmin_graphql(query)
+                error = _graphql_error_text(result)
+                data = result.get("data") if isinstance(result, dict) else None
+                scheduled = (data or {}).get("workoutScheduleSummariesScalar") or []
+                missing = expected - {s.get("scheduledWorkoutId") for s in scheduled if isinstance(s, dict)}
+                if not missing or attempts >= 3:
+                    break
+                await asyncio.sleep(2 * attempts)
 
             if error and not scheduled:
                 return f"Error retrieving scheduled workouts: {error}"
-            if not scheduled:
+            if not scheduled and not expected:
                 return f"No workouts scheduled between {start_date} and {end_date}."
 
             # Curate the scheduled workout list
@@ -1419,6 +1439,9 @@ def register_tools(app):
             }
             if error:
                 curated["warning"] = f"The list may be incomplete. {error}"
+            if expected:
+                curated["attempts"] = attempts
+                curated["missing_scheduled_workout_ids"] = sorted(missing)
 
             return json.dumps(curated, indent=2)
         except Exception as e:
@@ -1620,7 +1643,7 @@ def register_tools(app):
                     _normalize_workout_steps(workout_data)
                     _validate_end_condition_steps(workout_data)
                     _validate_target_type_steps(workout_data)
-                    upload_result = garmin_client.upload_workout(workout_data)
+                    upload_result = upload_workout_safely(garmin_client, workout_data)
                     if not isinstance(upload_result, dict) or upload_result.get('workoutId') is None:
                         results.append({
                             "status": "failed",

@@ -3596,3 +3596,42 @@ async def test_schedule_tools_warn_when_duplicate_check_fails(
     assert entry["status"] == "success"
     assert "upstream timeout" in entry["warning"]
     mock_garmin_client.client.post.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_upload_workout_recovers_after_dropped_connection(app_with_workouts, mock_garmin_client, monkeypatch):
+    import requests
+    import garmin_mcp.safe_upload as safe_upload
+    monkeypatch.setattr(safe_upload, "CHECK_DELAYS_S", (0, 0))
+    mock_garmin_client.upload_workout.side_effect = [requests.exceptions.ConnectionError("Remote end closed connection"),
+                                                     {"workoutId": 44, "workoutName": "Run"}]
+    mock_garmin_client.get_workouts.return_value = []
+    workout = {"workoutName": "Run", "sportType": {"sportTypeId": 1, "sportTypeKey": "running"},
+               "workoutSegments": [{"segmentOrder": 1, "sportType": {"sportTypeId": 1, "sportTypeKey": "running"},
+                                    "workoutSteps": [{"type": "ExecutableStepDTO", "stepOrder": 1,
+                                                      "stepType": {"stepTypeId": 3, "stepTypeKey": "interval"},
+                                                      "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
+                                                      "endConditionValue": 600}]}]}
+    result = await app_with_workouts.call_tool("upload_workout", {"workout_data": workout})
+    data = json.loads(result[0][0].text if isinstance(result, tuple) else result[0].text)
+    assert data["workout_id"] == 44 and data["upload_recovery"]["action"] == "retried"
+    assert mock_garmin_client.upload_workout.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_scheduled_listing_retries_until_expected_entry_appears(app_with_workouts, mock_garmin_client, monkeypatch):
+    from garmin_mcp import workouts
+    sleeps = []
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+    monkeypatch.setattr(workouts.asyncio, "sleep", fake_sleep)
+    entry = {"scheduleDate": "2026-12-28", "scheduledWorkoutId": 99, "workoutId": 5, "workoutName": "Swim"}
+    mock_garmin_client.query_garmin_graphql.side_effect = [
+        {"data": {"workoutScheduleSummariesScalar": []}},
+        {"data": {"workoutScheduleSummariesScalar": [entry]}},
+    ]
+    result = await app_with_workouts.call_tool("get_scheduled_workouts", {
+        "start_date": "2026-12-28", "end_date": "2026-12-28", "expect_scheduled_workout_ids": [99]})
+    data = json.loads(result[0][0].text if isinstance(result, tuple) else result[0].text)
+    assert data["count"] == 1 and data["missing_scheduled_workout_ids"] == [] and data["attempts"] == 2
+    assert sleeps == [2]

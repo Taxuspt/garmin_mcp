@@ -7,6 +7,8 @@ to the existing upload_workout / schedule_workout endpoints.
 import json
 from typing import Any, Dict, List, Optional
 
+from garmin_mcp.safe_upload import upload_workout_safely
+
 # The garmin_client will be set by the main file
 garmin_client = None
 
@@ -596,7 +598,7 @@ def register_tools(app):
         try:
             from garmin_mcp.swimming import build_swim_json
             payload = build_swim_json(name, steps, pool_length_m, css_seconds_per_100m)
-            result = garmin_client.upload_workout(payload)
+            result = upload_workout_safely(garmin_client, payload)
             return json.dumps({"status": "success", "workout_id": result.get("workoutId"),
                                "name": result.get("workoutName")})
         except Exception as e:
@@ -636,7 +638,7 @@ def register_tools(app):
                 cooldown_min=cooldown_min,
                 hr_zone=hr_zone,
             )
-            result = garmin_client.upload_workout(workout_json)
+            result = upload_workout_safely(garmin_client, workout_json)
 
             if isinstance(result, dict):
                 curated = {
@@ -692,7 +694,7 @@ def register_tools(app):
                 hr_min=hr_min,
                 hr_max=hr_max,
             )
-            result = garmin_client.upload_workout(workout_json)
+            result = upload_workout_safely(garmin_client, workout_json)
 
             if isinstance(result, dict):
                 curated = {
@@ -767,7 +769,7 @@ def register_tools(app):
                 recovery_hr_min=recovery_hr_min,
                 recovery_hr_max=recovery_hr_max,
             )
-            result = garmin_client.upload_workout(workout_json)  # noqa: F821
+            result = upload_workout_safely(garmin_client, workout_json)  # noqa: F821
 
             if isinstance(result, dict):
                 curated = {
@@ -811,7 +813,7 @@ def register_tools(app):
                 hr_min=hr_min,
                 hr_max=hr_max,
             )
-            result = garmin_client.upload_workout(workout_json)
+            result = upload_workout_safely(garmin_client, workout_json)
 
             if isinstance(result, dict):
                 curated = {
@@ -852,7 +854,7 @@ def register_tools(app):
         """
         try:
             workout_json = build_strength_json(name=name, exercises=exercises)
-            result = garmin_client.upload_workout(workout_json)
+            result = upload_workout_safely(garmin_client, workout_json)
 
             if isinstance(result, dict):
                 curated = {

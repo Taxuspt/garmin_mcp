@@ -35,7 +35,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 FROM ${PYTHON_IMAGE}
 
+# The commit this image was built from, reported by the get_server_version tool.
+ARG GIT_SHA=unknown
+
 ENV PYTHONUNBUFFERED=1 \
+    GARMIN_MCP_GIT_SHA=${GIT_SHA} \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/app/.venv/bin:$PATH"
 

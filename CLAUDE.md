@@ -2,7 +2,7 @@
 
 ## Overview
 
-This is a Model Context Protocol (MCP) server that connects to Garmin Connect and exposes fitness and health data to Claude and other MCP-compatible clients. The server provides 166 tools organized into 17 functional modules. `scripts/generate_dxt_tools.py` registers the modules with a mocked client to produce the tool list in `dxt/manifest.json`.
+This is a Model Context Protocol (MCP) server that connects to Garmin Connect and exposes fitness and health data to Claude and other MCP-compatible clients. The server provides 167 tools organized into 17 functional modules. `scripts/generate_dxt_tools.py` registers the modules with a mocked client to produce the tool list in `dxt/manifest.json`.
 
 ## Critical: Garmin API Integration
 
@@ -61,12 +61,14 @@ src/garmin_mcp/
 ├── http_auth.py                # Bearer authentication for HTTP transports
 ├── local_time.py               # Local time zone handling for timestamps
 ├── nutrition.py                # Nutrition and food logging
+├── safe_upload.py              # Workout upload recovery after dropped connections
 ├── swimming.py                 # Pool swim workout construction
 ├── tool_annotations.py         # MCP tool behavior annotations
 ├── tool_profiles.py            # Named subsets of registered tools
 ├── token_utils.py              # OAuth token management utilities
 ├── training.py                 # Training and performance metrics
 ├── user_profile.py             # User account information
+├── version_info.py             # Running build identification (get_server_version)
 ├── weight_management.py        # Weight and body composition
 ├── womens_health.py            # Women's health tracking
 ├── workout_analysis.py         # Workout structure validation and totals

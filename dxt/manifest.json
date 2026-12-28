@@ -500,6 +500,10 @@
       "description": "Get scheduled workouts between two dates with curated summary list"
     },
     {
+      "name": "get_server_version",
+      "description": "Report which build of this MCP server is running."
+    },
+    {
       "name": "get_sleep_data",
       "description": "Get full sleep data with all details"
     },
