@@ -6,6 +6,7 @@ import math
 import datetime
 from typing import Any, Dict, List, Optional, Union
 
+from garmin_mcp.ids import validate_date
 from garmin_mcp.local_time import resolve_local_time
 from garmin_mcp.write_errors import WriteTracker
 
@@ -151,6 +152,7 @@ def register_tools(app):
         """
         tracker = WriteTracker("add_hydration_data", "Error adding hydration data")
         try:
+            validate_date(cdate, "cdate")
             send = garmin_client.add_hydration_data  # waits for the login
             tracker.sending()
             result = send(
