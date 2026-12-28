@@ -336,6 +336,8 @@ WORKOUT_STRUCTURE_REFERENCE["swimming_fields"] = {
         "pace_seconds_per_100m": "Absolute pace, number or [fast, slow] range; becomes pace.zone speeds.",
         "css_percent": "Percent of CSS speed (not effort), number or range: 70 at CSS 120 s = 120/0.70 = 171 s/100 m. Needs css_seconds_per_100m.",
         "css_offset_seconds": "Seconds per 100 m added to CSS, number or range: +5 at CSS 115 s = 120 s/100 m. Needs css_seconds_per_100m.",
+        "watch_css_offset_seconds": ("Seconds per 100 m from the CSS set on the watch (swim.css.offset): "
+                                     "+5 slower, -3 faster. No css_seconds_per_100m needed; follows the watch's CSS."),
         "apply_css": "false keeps a distance step without the CSS default.",
         "drill_type": "kick, pull or drill; sets drillType and, unless given, stroke drill (4).",
         "effort": ("Perceived effort for prescriptions like '@70%': a percentage (60 easy, 70 moderate, 80 hard, "

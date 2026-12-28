@@ -1350,6 +1350,7 @@ target of their own; it never overwrites a step's own target. Per step you can s
 | `effort` | Perceived effort, e.g. `70` or `"moderate"`: Garmin's swim instruction (60 easy, 70 moderate, 80 hard, 85 very hard, 90+ all out), shown as text on the watch |
 | `css_percent` | Percent of CSS *speed* (not effort), number or range: 70 at CSS 120 s = 171 s/100 m |
 | `css_offset_seconds` | Seconds added to CSS, number or range: `5` = CSS + 5 s/100 m |
+| `watch_css_offset_seconds` | Seconds from the CSS set on the watch (Garmin's `swim.css.offset`): `5` slower, `-3` faster; follows the watch's CSS |
 | `pace_seconds_per_100m` | Absolute pace, number or `[fast, slow]` range |
 | `apply_css: false` | Leave this distance step without a pace target |
 | `stroke`, `equipment`, `drill_type` | Names (`free`, `im`, `pull_buoy`, `kick`, ...) instead of full blocks |

@@ -162,3 +162,12 @@ def test_curated_step_names_the_swim_instruction():
             "secondaryTargetType": {"workoutTargetTypeId": 18, "workoutTargetTypeKey": "swim.instruction"},
             "secondaryTargetValueOne": 4.0}
     assert _curate_workout_step(step)["swim_instruction"] == "moderate"
+
+
+def test_curated_step_shows_watch_css_offset():
+    from garmin_mcp.workouts import _curate_workout_step
+    step = {"stepOrder": 1, "stepType": {"stepTypeKey": "interval"},
+            "targetType": {"workoutTargetTypeId": 1, "workoutTargetTypeKey": "no.target"},
+            "secondaryTargetType": {"workoutTargetTypeId": 17, "workoutTargetTypeKey": "swim.css.offset"},
+            "secondaryTargetValueOne": -3.0, "secondaryTargetValueTwo": 0.0}
+    assert _curate_workout_step(step)["watch_css_offset_s_per_100m"] == -3.0

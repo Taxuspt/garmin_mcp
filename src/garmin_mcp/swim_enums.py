@@ -55,6 +55,10 @@ EFFORT_ALIASES = {
 # 60 easy, 70 moderate, 80 hard, 85 very hard, 90 and above all out.
 EFFORT_PERCENT_BANDS = ((90, 7), (85, 6), (80, 5), (70, 4), (60, 3), (50, 2), (0, 1))
 
+SWIM_CSS_OFFSET_TARGET = {"workoutTargetTypeId": 17, "workoutTargetTypeKey": "swim.css.offset", "displayOrder": 17}
+# Offsets beyond this many seconds per 100 m are almost certainly a unit mistake.
+MAX_WATCH_CSS_OFFSET_S = 60
+
 SWIM_INSTRUCTION_TARGET = {"workoutTargetTypeId": 18, "workoutTargetTypeKey": "swim.instruction", "displayOrder": 18}
 
 ENUM_FIELDS = {
@@ -135,6 +139,23 @@ def check_instruction_target(step: dict, path: str) -> list[dict]:
     return []
 
 
+def check_css_offset_target(step: dict, path: str) -> list[dict]:
+    """Check a swim.css.offset secondary target: seconds per 100 m from the watch's CSS."""
+    target = step.get("secondaryTargetType")
+    if not isinstance(target, dict) or not (
+            target.get("workoutTargetTypeId") == 17 or target.get("workoutTargetTypeKey") == "swim.css.offset"):
+        return []
+    where = f"{path}.secondaryTargetValueOne"
+    value = step.get("secondaryTargetValueOne")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value in (float("inf"), float("-inf")):
+        return [{"code": "INVALID_SWIM_CSS_OFFSET", "path": where, "severity": "error",
+                 "message": f"swim.css.offset needs a number of seconds per 100 m, got {value!r}"}]
+    if abs(value) > MAX_WATCH_CSS_OFFSET_S:
+        return [{"code": "LARGE_SWIM_CSS_OFFSET", "path": where, "severity": "warning",
+                 "message": f"CSS offset of {value} s/100 m is unusually large; it is seconds per 100 m, not a pace"}]
+    return []
+
+
 def check_enum_block(field: str, block: dict, path: str, repair: bool = True) -> list[dict]:
     """Check one strokeType/equipmentType/drillType block against the shared map.
 
@@ -209,6 +230,11 @@ def reference() -> dict:
                                    "no.target, secondaryTargetType {workoutTargetTypeId: 18, workoutTargetTypeKey: "
                                    "swim.instruction}, secondaryTargetValueOne = instruction ID. The builder's effort "
                                    "shorthand writes it."),
+        "swim_css_offset_shape": ("Pace relative to the CSS set on the watch: primary targetType no.target, "
+                                  "secondaryTargetType {workoutTargetTypeId: 17, workoutTargetTypeKey: swim.css.offset}, "
+                                  "secondaryTargetValueOne = seconds per 100 m added to that CSS (negative is faster), "
+                                  "secondaryTargetValueTwo = 0. Verified on a real account. The builder's "
+                                  "watch_css_offset_seconds shorthand writes it."),
         "effort_percent_bands": {f"{floor}+": SWIM_INSTRUCTION_TYPES[ident] for floor, ident in EFFORT_PERCENT_BANDS},
         "unknown_ids": ("IDs outside these maps are uploaded with a warning, not rejected. "
                         "get_workout_types lists every ID Garmin defines and what changed since this map."),

@@ -165,3 +165,33 @@ def test_lint_checks_swim_instruction_value():
     steps_of(workout)[0]["secondaryTargetValueOne"] = 42
     codes = [i["code"] for i in analyze_workout(workout)["issues"]]
     assert "UNKNOWN_SWIM_INSTRUCTION" in codes
+
+
+@pytest.mark.parametrize("offset", [5, -3, 0, 2.5])
+def test_watch_css_offset_target(offset):
+    step = {**distance_step(100), "watch_css_offset_seconds": offset}
+    # Live 2026-12-28: Garmin stored +5, -3 and 0 exactly in this shape.
+    out = steps_of(build_swim_json("t", [step], css_seconds_per_100m=115))[0]
+    assert out["secondaryTargetType"] == {"workoutTargetTypeId": 17, "workoutTargetTypeKey": "swim.css.offset",
+                                          "displayOrder": 17}
+    assert out["secondaryTargetValueOne"] == offset
+    assert out["secondaryTargetValueTwo"] == 0
+    assert out["targetType"]["workoutTargetTypeKey"] == "no.target"
+    assert "targetValueOne" not in out and "watch_css_offset_seconds" not in out
+
+
+@pytest.mark.parametrize("bad", [
+    {"watch_css_offset_seconds": "5"}, {"watch_css_offset_seconds": 90}, {"watch_css_offset_seconds": float("nan")},
+    {"watch_css_offset_seconds": 5, "effort": 70}, {"watch_css_offset_seconds": 5, "css_offset_seconds": 5},
+    {"watch_css_offset_seconds": 5, "targetType": {"workoutTargetTypeId": 6, "workoutTargetTypeKey": "pace.zone"}},
+])
+def test_watch_css_offset_rejects_bad_values_and_mixes(bad):
+    with pytest.raises(ValueError):
+        build_swim_json("t", [{**distance_step(100), **bad}], css_seconds_per_100m=115)
+
+
+def test_lint_checks_css_offset_value():
+    workout = build_swim_json("t", [{**distance_step(100), "watch_css_offset_seconds": 5}])
+    assert not [i for i in analyze_workout(workout)["issues"] if "CSS_OFFSET" in i["code"]]
+    steps_of(workout)[0]["secondaryTargetValueOne"] = 200
+    assert "LARGE_SWIM_CSS_OFFSET" in [i["code"] for i in analyze_workout(workout)["issues"]]

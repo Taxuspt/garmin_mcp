@@ -610,6 +610,10 @@ def register_tools(app):
           much slower than "70% effort". Needs css_seconds_per_100m.
         - Per step, css_offset_seconds: seconds per 100 m added to CSS, a
           number or a range, e.g. 5 = CSS + 5 s. Needs css_seconds_per_100m.
+        - Per step, watch_css_offset_seconds: pace relative to the CSS set on
+          the watch (Garmin's swim.css.offset target), e.g. 5 = 5 s/100 m
+          slower, -3 = faster. Unlike css_offset_seconds it needs no
+          css_seconds_per_100m and follows the watch when its CSS changes.
         - Per step, apply_css: false keeps a distance step without a pace target.
         - A step's own targetType is never overwritten.
 

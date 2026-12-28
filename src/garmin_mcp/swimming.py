@@ -4,7 +4,7 @@ from copy import deepcopy
 from garminconnect.workout import SwimmingWorkout
 
 from garmin_mcp.swim_enums import (
-    EQUIPMENT_TYPES, STROKE_TYPES, SWIM_INSTRUCTION_TARGET, drill_block, effort_instruction_id, equipment_block,
+    EQUIPMENT_TYPES, MAX_WATCH_CSS_OFFSET_S, STROKE_TYPES, SWIM_CSS_OFFSET_TARGET, SWIM_INSTRUCTION_TARGET, drill_block, effort_instruction_id, equipment_block,
     stroke_block,
 )
 
@@ -20,7 +20,7 @@ EQUIPMENT = EQUIPMENT_TYPES
 # Builder-only step fields. They are turned into Garmin fields and removed
 # before upload.
 SHORTHAND_FIELDS = ("pace_seconds_per_100m", "css_percent", "css_offset_seconds", "apply_css",
-                    "stroke", "equipment", "drill_type", "effort")
+                    "stroke", "equipment", "drill_type", "effort", "watch_css_offset_seconds")
 
 
 def _positive(value, label):
@@ -72,13 +72,29 @@ def _apply_shorthands(step, path, css_seconds_per_100m):
         step.setdefault("strokeType", stroke_block("drill"))
 
     effort = step.pop("effort", None)
-    if effort is not None:
+    watch_offset = step.pop("watch_css_offset_seconds", None)
+    if effort is not None and watch_offset is not None:
+        raise ValueError(f"{path}: give effort or watch_css_offset_seconds, not both")
+    if effort is not None or watch_offset is not None:
+        name = "effort" if effort is not None else "watch_css_offset_seconds"
         if step.get("secondaryTargetType") is not None:
-            raise ValueError(f"{path}: give effort or secondaryTargetType, not both")
-        step["secondaryTargetType"] = dict(SWIM_INSTRUCTION_TARGET)
-        step["secondaryTargetValueOne"] = effort_instruction_id(effort)
+            raise ValueError(f"{path}: give {name} or secondaryTargetType, not both")
         if any(step.get(f) is not None for f in ("pace_seconds_per_100m", "css_percent", "css_offset_seconds")):
-            raise ValueError(f"{path}: effort is the step's target; do not combine it with a pace shorthand")
+            raise ValueError(f"{path}: {name} is the step's target; do not combine it with a pace shorthand")
+        if not _is_unset_target(step):
+            raise ValueError(f"{path}: {name} cannot be combined with an explicit targetType")
+        if effort is not None:
+            step["secondaryTargetType"] = dict(SWIM_INSTRUCTION_TARGET)
+            step["secondaryTargetValueOne"] = effort_instruction_id(effort)
+        else:
+            if isinstance(watch_offset, bool) or not isinstance(watch_offset, (int, float)) or \
+                    not math.isfinite(watch_offset):
+                raise ValueError(f"{path}.watch_css_offset_seconds must be a number of seconds per 100 m")
+            if abs(watch_offset) > MAX_WATCH_CSS_OFFSET_S:
+                raise ValueError(f"{path}.watch_css_offset_seconds must be within ±{MAX_WATCH_CSS_OFFSET_S} s/100 m")
+            step["secondaryTargetType"] = dict(SWIM_CSS_OFFSET_TARGET)
+            step["secondaryTargetValueOne"] = float(watch_offset)
+            step["secondaryTargetValueTwo"] = 0.0
         if not isinstance(step.pop("apply_css", True), bool):
             raise ValueError(f"{path}.apply_css must be true or false")
         step.setdefault("targetType", dict(NO_TARGET))
@@ -146,7 +162,9 @@ def build_swim_json(name, steps, pool_length_m=25, css_seconds_per_100m=None, de
     pace target. drill_type (kick, pull, drill) sets a drillType block and,
     unless given, stroke drill. effort (a percentage such as 70, or a name
     such as "moderate") sets Garmin's swim instruction instead of a pace;
-    such a step never gets the CSS default.
+    such a step never gets the CSS default. watch_css_offset_seconds (+5 =
+    5 s/100 m slower, -3 = faster) targets the CSS set on the watch instead
+    of an absolute pace, so it follows the watch when CSS changes.
 
     Non-fatal findings (unknown stroke IDs, lint warnings) are appended to
     warnings when a list is given.
