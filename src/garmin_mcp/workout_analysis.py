@@ -18,6 +18,7 @@ def analyze_workout(workout, expected_distance_m=None, allow_trailing_rest=False
                   open_ended_step_count=0)
     issues = []
     duration = 0
+    time_rest = [0]  # rest with a time end condition, the part Garmin adds to its distance estimate
     duration_complete = True
     distance_complete = True
 
@@ -62,18 +63,20 @@ def analyze_workout(workout, expected_distance_m=None, allow_trailing_rest=False
             issues.extend(check_instruction_target(step, p))
             issues.extend(check_css_offset_target(step, p))
             condition = block(step.get("endCondition"))
-            key = condition.get("conditionTypeKey") or {1: "lap.button", 2: "time", 3: "distance"}.get(condition.get("conditionTypeId"))
+            key = condition.get("conditionTypeKey") or {1: "lap.button", 2: "time", 3: "distance", 8: "fixed.rest"}.get(condition.get("conditionTypeId"))
             rest = block(step.get("stepType")).get("stepTypeId") == 5 or block(step.get("stepType")).get("stepTypeKey") == "rest"
-            if key in ("time", "distance"):
+            if key in ("time", "fixed.rest", "distance"):
                 value = number(step.get("endConditionValue"), p + ".endConditionValue")
                 if value is None:
                     duration_complete = distance_complete = False
                     continue
-                if key == "time":
+                if key in ("time", "fixed.rest"):
                     totals["total_timed_duration_s"] += value * multiplier
                     duration += value * multiplier
                     if rest:
                         totals["total_rest_s"] += value * multiplier
+                        if key == "time":
+                            time_rest[0] += value * multiplier
                     else:
                         distance_complete = False
                 else:
@@ -123,8 +126,9 @@ def analyze_workout(workout, expected_distance_m=None, allow_trailing_rest=False
                   duration_method="timed steps plus distance / mean pace-target speed; null if any step is unknown")
     estimate = workout.get("estimatedDistanceInMeters")
     if isinstance(estimate, (int, float)) and not isinstance(estimate, bool) and estimate > 0:
-        # Observed on stored pool workouts: Garmin adds 1 m per second of rest.
-        modelled = totals["total_distance_m"] + totals["total_rest_s"]
+        # Observed on stored pool workouts: Garmin adds 1 m per second of
+        # time-condition rest; fixed.rest steps were not added (live 2026-12-28).
+        modelled = totals["total_distance_m"] + time_rest[0]
         totals["garmin_estimated_distance_m"] = estimate
         totals["garmin_estimate_matches_distance_plus_rest"] = math.isclose(estimate, modelled, abs_tol=0.5)
     return dict(valid=not any(x["severity"] == "error" for x in issues), totals=totals, issues=issues)

@@ -1,3 +1,4 @@
+import pytest
 from copy import deepcopy
 from garmin_mcp.workout_analysis import analyze_workout
 
@@ -83,4 +84,19 @@ def test_garmin_estimate_is_distance_plus_rest():
         {"stepOrder": 3, "endCondition": {"conditionTypeKey": "distance"}, "endConditionValue": 0}]}]}
     totals = analyze_workout(workout)["totals"]
     assert totals["garmin_estimated_distance_m"] == 2760.0
+    assert totals["garmin_estimate_matches_distance_plus_rest"] is True
+
+
+def test_fixed_rest_counts_as_rest_not_open_ended():
+    # Live 2026-12-28: 600 m with 2x20 s fixed.rest; Garmin estimated 600 m (fixed rest not added).
+    from garmin_mcp.swimming import build_swim_json, distance_step, repeat
+    fixed = {"type": "ExecutableStepDTO", "stepType": {"stepTypeId": 5, "stepTypeKey": "rest"},
+             "endCondition": {"conditionTypeId": 8, "conditionTypeKey": "fixed.rest"}, "endConditionValue": 20}
+    workout = build_swim_json("t", [distance_step(100, "warmup"), repeat(2, [distance_step(100), fixed]),
+                                    distance_step(300, "cooldown")], css_seconds_per_100m=100)
+    workout["estimatedDistanceInMeters"] = 600.0
+    totals = analyze_workout(workout)["totals"]
+    assert totals["total_rest_s"] == 40
+    assert totals["open_ended_step_count"] == 0
+    assert totals["computed_duration_s"] == pytest.approx(640)
     assert totals["garmin_estimate_matches_distance_plus_rest"] is True
