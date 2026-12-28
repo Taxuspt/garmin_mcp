@@ -63,6 +63,7 @@ GUARDED = [
     ("create_calendar_event", "date", {"name": "x", "sport": "running"}),
     ("create_calendar_note", "date", {"title": "x"}),
     ("update_calendar_note", "date", {"note_id": 1}),
+    ("schedule_training_plan", "start_date", {"plan_id": 1}),
     # read-only, but the value becomes part of a URL path built here
     ("get_nutrition_daily_food_log", "date", {}),
     ("get_nutrition_daily_meals", "date", {}),
@@ -90,6 +91,7 @@ NOT_ADDRESSES = {
     ("create_calendar_event", "time_zone"),
     ("create_calendar_note", "text"),
     ("create_calendar_note", "title"),
+    ("copy_workout", "name"),
     ("create_custom_food", "brand_name"),
     ("create_custom_food", "food_name"),
     ("create_custom_food", "serving_unit"),
