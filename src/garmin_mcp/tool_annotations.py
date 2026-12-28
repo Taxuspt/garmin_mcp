@@ -67,6 +67,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "set_activity_feel",
         "set_activity_name",
         "set_activity_type",
+        "set_course_privacy",
         "set_heart_rate_zones",
         "set_power_zones",
         "set_nutrition_daily_settings",
@@ -82,7 +83,7 @@ DESTRUCTIVE_TOOLS = frozenset(
 # arguments. Batch scheduling can also upload an inline workout, so it is
 # intentionally excluded even though its existing-workout path is guarded.
 IDEMPOTENT_TOOLS = frozenset(
-    {"reschedule_workout", "schedule_week", "schedule_workout"}
+    {"reschedule_workout", "schedule_week", "schedule_workout", "set_course_privacy"}
 )
 
 
@@ -139,6 +140,8 @@ READ_ONLY_TOOLS = frozenset(
         "get_device_solar_data",
         "get_devices",
         "get_earned_badges",
+        "get_ecg_recording",
+        "get_ecg_recordings",
         "get_endurance_score",
         "get_energy_balance",
         "get_fitnessage_data",
@@ -157,6 +160,7 @@ READ_ONLY_TOOLS = frozenset(
         "get_inprogress_virtual_challenges",
         "get_lactate_threshold",
         "get_lifestyle_logging_data",
+        "get_lifestyle_logging_range",
         "get_menstrual_calendar_data",
         "get_menstrual_data_for_date",
         "get_morning_training_readiness",

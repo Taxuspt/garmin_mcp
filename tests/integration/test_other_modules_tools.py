@@ -23,6 +23,7 @@ from garminconnect import (
     GarminConnectTooManyRequestsError,
 )
 
+import garmin_mcp
 from garmin_mcp import (
     devices,
     weight_management,
@@ -540,6 +541,60 @@ async def test_add_weigh_in_with_timestamps_requires_local_with_gmt(
     )
     assert "date_timestamp is required" in result[0][0].text
     mock_garmin_client.add_weigh_in_with_timestamps.assert_not_called()
+
+
+HEALTH_WRITES = [
+    (weight_management, "add_weigh_in", {"weight": 70.5}),
+    (weight_management, "add_weigh_in_with_timestamps", {
+        "weight": 70.5, "date_timestamp": "2024-01-15T07:30:00",
+    }),
+    (data_management, "add_body_composition", {"date": "2024-01-15", "weight": 70.5}),
+    (data_management, "set_blood_pressure", {"systolic": 120, "diastolic": 80, "pulse": 65}),
+    (data_management, "add_hydration_data", {
+        "value_in_ml": 500, "cdate": "2024-01-15", "timestamp": "2024-01-15T10:00:00",
+    }),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module, tool_name, arguments", HEALTH_WRITES)
+@pytest.mark.parametrize("exc, committed", [
+    (requests.exceptions.ReadTimeout("read timed out"), "unknown"),
+    (GarminConnectConnectionError("API Error 504 - gateway timeout"), "unknown"),
+    (GarminConnectConnectionError("API Error 400 - rejected"), False),
+    (requests.exceptions.JSONDecodeError("Expecting value", "", 0), True),
+])
+async def test_health_write_failure_says_whether_it_was_saved(
+    mock_garmin_client, module, tool_name, arguments, exc, committed
+):
+    getattr(mock_garmin_client, tool_name).side_effect = exc
+    module.configure(mock_garmin_client)
+    app = module.register_tools(FastMCP("Test Health Writes"))
+
+    result = await app.call_tool(tool_name, arguments)
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "error"
+    assert data["tool"] == tool_name
+    assert data["write_committed"] == committed
+    assert ("before retrying" in data.get("hint", "")) == (committed == "unknown")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module, tool_name, arguments", HEALTH_WRITES)
+async def test_health_write_without_a_login_was_not_saved(module, tool_name, arguments):
+    def failed_login():
+        raise RuntimeError("Garmin login requires an MFA code")
+
+    login = garmin_mcp._PendingGarminClient(timeout=5).start(failed_login)
+    module.configure(garmin_mcp._GarminProxy(login, timeout=0))
+    app = module.register_tools(FastMCP("Test Health Writes"))
+
+    result = await app.call_tool(tool_name, arguments)
+
+    data = json.loads(result[0][0].text)
+    assert "MFA code" in data["message"]
+    assert data["write_committed"] is False
 
 
 # User Profile module tests

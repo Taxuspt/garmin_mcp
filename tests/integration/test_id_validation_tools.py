@@ -105,6 +105,8 @@ NOT_ADDRESSES = {
     ("set_activity_type", "type_key"),
     ("set_blood_pressure", "notes"),
     ("set_blood_pressure", "timestamp"),
+    # looked up in a fixed list of names
+    ("set_course_privacy", "visibility"),
     ("set_fit_download_dir", "path"),
     ("set_heart_rate_zones", "calculation_method"),
     ("set_heart_rate_zones", "sport"),
