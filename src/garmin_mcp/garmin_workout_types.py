@@ -12,7 +12,7 @@ with a warning, because Garmin adds entries over time; get_workout_types
 reports the differences between the live list and this snapshot.
 """
 
-SNAPSHOT_DATE = "2026-12-23"
+SNAPSHOT_DATE = "2026-12-28"
 
 STEP_TYPES = {
     1: "warmup", 2: "cooldown", 3: "interval", 4: "recovery",
@@ -46,7 +46,7 @@ TARGET_TYPES = {
     17: "swim.css.offset", 18: "swim.instruction", 19: "instruction",
     20: "velocity.loss", 21: "custom.velocity", 22: "vbt.velocity.zone",
     23: "power.loss", 24: "velocity.min", 25: "peak.velocity.min",
-    26: "peak.velocity.loss", 27: "custom.peak.velocity",
+    26: "peak.velocity.loss", 27: "custom.peak.velocity", 28: "reps",
 }
 
 STROKE_TYPES = {
