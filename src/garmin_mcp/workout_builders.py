@@ -8,6 +8,7 @@ import json
 from typing import Any, Dict, List, Optional
 
 from garmin_mcp.exercise_catalog import humanize
+from garmin_mcp.strength_builder import build_strength_session_json, iter_exercises
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -893,6 +894,116 @@ def register_tools(app):
             return json.dumps(result, indent=2)
         except Exception as e:
             return f"Error creating strength workout: {str(e)}"
+
+    @app.tool()
+    async def create_strength_session(
+        name: str,
+        blocks: List[Dict[str, Any]],
+        description: Optional[str] = None,
+        warmup_seconds: Optional[float] = None,
+        warmup_description: Optional[str] = None,
+        cooldown_seconds: Optional[float] = None,
+        cooldown_description: Optional[str] = None,
+        resolve_exercises: bool = True,
+    ) -> str:
+        """Create a strength workout made of rounds (circuits, supersets) and upload it.
+
+        Use this instead of create_strength_workout when exercises are done back
+        to back with a rest at the end of each round, when some steps are timed
+        (plank, carry, L-sit), or when a load, a band or a warmup/cooldown is
+        part of the session.
+
+        Args:
+            name: Workout name (max 256 characters; Garmin truncates longer ones).
+            blocks: Ordered list of {"rounds": int (1-50, default 1),
+                "rest_seconds": number (default 0), "exercises": [...]}. A block
+                with rounds > 1 is a repeat group ending in its rest, so the
+                rest follows every round. A one-round block is emitted flat.
+                Each exercise takes:
+                  exercise_name, category: Garmin catalog identifiers (e.g.
+                    GOBLET_SQUAT / SQUAT). Or give only name (English, e.g.
+                    "goblet squat") and let resolve_exercises find them.
+                  reps or seconds: exactly one.
+                  per_side: true doubles reps/seconds, since Garmin stores one total.
+                  weight_kg: load in kilograms.
+                  band: band resistance as text, e.g. "15 kg". Garmin has no
+                    field for it, so it is appended to the step description.
+                  description: text the watch shows for the step. Defaults to
+                    the name plus reps/seconds.
+            description: Workout notes.
+            warmup_seconds / warmup_description: Optional timed warmup step.
+            cooldown_seconds / cooldown_description: Optional timed cooldown step.
+            resolve_exercises: Check every exercise against Garmin's exercise
+                catalog before upload (default true). A supplied category +
+                exercise_name pair must be a valid catalog pair; a name alone is
+                matched. When anything is ambiguous or invalid nothing is
+                uploaded and the candidates are returned. If the catalog cannot
+                be loaded the workout is uploaded as given, with a warning.
+        """
+        try:
+            catalog_warning = None
+            if resolve_exercises:
+                from garmin_mcp.exercise_catalog import resolve_strength_exercises
+
+                located = [
+                    (b, e, ex) for b, e, ex in iter_exercises(blocks)
+                    if isinstance(ex, dict)
+                ]
+                queries = [
+                    {k: ex[k] for k in ("name", "exercise_name", "category") if ex.get(k) is not None}
+                    for _, _, ex in located
+                ]
+                resolution = resolve_strength_exercises(queries)
+                if resolution["status"] == "catalog_unavailable":
+                    catalog_warning = (
+                        "Garmin exercise catalog unavailable; uploaded the exercise "
+                        "identifiers as given."
+                    )
+                elif resolution["status"] != "ready":
+                    unresolved = []
+                    for item in resolution.get("unresolved_items", []):
+                        b, e, ex = located[item["index"]]
+                        unresolved.append({
+                            "path": f"blocks[{b}].exercises[{e}]",
+                            "input": queries[item["index"]],
+                            **{k: v for k, v in item.items() if k != "index"},
+                        })
+                    return json.dumps({
+                        "status": "needs_review",
+                        "message": "Nothing was uploaded. Set category and exercise_name "
+                                   "from the alternatives (or pass resolve_exercises=false).",
+                        "unresolved": unresolved,
+                    }, indent=2, ensure_ascii=False)
+                else:
+                    for (_, _, ex), item in zip(located, resolution["items"]):
+                        found = item["resolved_exercise"]
+                        ex["category"] = found["category"]
+                        ex["exercise_name"] = found["exercise_name"]
+
+            workout_json = build_strength_session_json(
+                name=name,
+                blocks=blocks,
+                description=description,
+                warmup_seconds=warmup_seconds,
+                warmup_description=warmup_description,
+                cooldown_seconds=cooldown_seconds,
+                cooldown_description=cooldown_description,
+            )
+            result = garmin_client.upload_workout(workout_json)
+            if not isinstance(result, dict):
+                return json.dumps(result, indent=2)
+            curated = {
+                "status": "success",
+                "workout_id": result.get("workoutId"),
+                "name": result.get("workoutName"),
+                "message": "Workout uploaded successfully",
+                "warning": catalog_warning,
+            }
+            return json.dumps({k: v for k, v in curated.items() if v is not None}, indent=2)
+        except ValueError as e:
+            return f"Invalid strength session: {e}"
+        except Exception as e:
+            return f"Error creating strength session: {str(e)}"
 
     @app.tool()
     async def schedule_week(week: List[Dict[str, Any]]) -> str:

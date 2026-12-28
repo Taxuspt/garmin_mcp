@@ -61,6 +61,7 @@ src/garmin_mcp/
 ├── http_auth.py                # Bearer authentication for HTTP transports
 ├── local_time.py               # Local time zone handling for timestamps
 ├── nutrition.py                # Nutrition and food logging
+├── strength_builder.py         # Circuit/round strength workout construction
 ├── swimming.py                 # Pool swim workout construction
 ├── tool_annotations.py         # MCP tool behavior annotations
 ├── tool_profiles.py            # Named subsets of registered tools

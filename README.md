@@ -25,7 +25,7 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server registers **169 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
+This MCP server registers **170 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
 
 - ✅ Activity Management (23 tools) - includes write tools for type, description, event type, perceived effort, feel, and exercise sets
 - ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools and a compact lifestyle log over a date range
@@ -39,7 +39,7 @@ This MCP server registers **169 tools** across 18 functional modules using [pyth
 - ✅ Women's Health (3 tools)
 - ✅ ECG (2 tools) - ECG App recordings: rhythm classification, average HR, symptoms, and the single-lead waveform
 - ✅ User Profile (6 tools)
-- ✅ High-Level Workout Builders (8 tools) - preview, create and schedule workouts without writing JSON
+- ✅ High-Level Workout Builders (9 tools) - preview, create and schedule workouts without writing JSON
 - ✅ Courses (5 tools) - list / get details / upload GPX as course / download GPX / delete course
 - ✅ Activity Analysis (4 tools) - FIT file parsing, resampled FIT streams, Power Duration Curve; requires power meter and/or Di2
 - ✅ Activity File Downloads (2 tools) - download activity files in FIT, GPX, TCX, or CSV format
@@ -161,7 +161,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 169 tools by default, which is a lot of context for an
+This server registers 170 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -183,7 +183,7 @@ stops the server at startup with the list of known profiles.
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 56 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends |
 | `activities` | 42 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
-| `workouts` | 32 | Workout library, upload, validate, schedule and delete; the high-level builders; the exercise catalog; the calendar |
+| `workouts` | 33 | Workout library, upload, validate, schedule and delete; the high-level builders; the exercise catalog; the calendar |
 | `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |
 
@@ -401,6 +401,48 @@ contains an explicit warning. Leaving the flag false keeps the previous behavior
 does not load the catalog.
 
 Returns: `{"status": "success", "workout_id": 1234567890, ...}`
+
+### `create_strength_session`
+
+Creates a strength workout made of rounds, the shape of most home and gym sessions: a few
+exercises done back to back with a rest at the end of each round. Unlike
+`create_strength_workout` it supports timed steps (plank, carry, L-sit), loads, bands, and a
+warmup and cooldown.
+
+- `blocks`: each `{"rounds", "rest_seconds", "exercises"}`. A block with more than one round
+  becomes a repeat group whose last step is the rest, so the rest follows every round.
+- Each exercise has exactly one of `reps` or `seconds`. `per_side: true` doubles the value,
+  since Garmin stores one total. `weight_kg` sets the load.
+- `band` (e.g. `"15 kg"`) is appended to the step description: Garmin has no field for band
+  resistance.
+- `resolve_exercises` (default `true`) checks every exercise against Garmin's catalog before
+  anything is uploaded. A `category` + `exercise_name` pair must be a valid catalog pair; a
+  `name` alone (in English) is matched. If any exercise is ambiguous, nothing is uploaded and
+  the candidates are returned with their `blocks[i].exercises[j]` path.
+
+```json
+{
+  "name": "Terça | Força: pernas + glúteos",
+  "description": "2–3 RIR; parar com dor >2–3/10.",
+  "warmup_seconds": 300,
+  "warmup_description": "Mobilidade de ombros, pulsos e anca",
+  "blocks": [
+    {"rounds": 3, "rest_seconds": 60, "exercises": [
+      {"name": "goblet squat", "reps": 10, "weight_kg": 12},
+      {"exercise_name": "CLOSE_HANDS_PUSH_UP", "category": "PUSH_UP", "reps": 10},
+      {"exercise_name": "BANDED_FACE_PULLS", "category": "ROW", "reps": 15, "band": "15 kg"}
+    ]},
+    {"rounds": 2, "rest_seconds": 45, "exercises": [
+      {"exercise_name": "SIDE_PLANK", "category": "PLANK", "seconds": 30, "per_side": true},
+      {"exercise_name": "FARMERS_CARRY", "category": "CARRY", "seconds": 40, "per_side": true, "weight_kg": 12}
+    ]}
+  ],
+  "cooldown_seconds": 240
+}
+```
+
+`validate_workout_structure` counts rep steps in `total_reps` instead of reporting them as
+open-ended.
 
 ### `schedule_week`
 

@@ -678,3 +678,106 @@ async def test_schedule_week_warns_when_duplicate_check_fails(
     entry = json.loads(result[0][0].text)["scheduled"][0]
     assert entry["status"] == "scheduled"
     assert "upstream timeout" in entry["warning"]
+
+
+_SESSION_BLOCKS = [
+    {"rounds": 2, "rest_seconds": 45, "exercises": [
+        {"name": "goblet squat", "reps": 10, "weight_kg": 12},
+        {"exercise_name": "SIDE_PLANK", "category": "PLANK", "seconds": 30, "per_side": True},
+    ]},
+]
+
+
+@pytest.mark.asyncio
+async def test_create_strength_session_resolves_and_uploads(
+    app_with_builders, mock_garmin_client, monkeypatch
+):
+    def resolve(queries):
+        assert queries == [
+            {"name": "goblet squat"},
+            {"exercise_name": "SIDE_PLANK", "category": "PLANK"},
+        ]
+        return {"status": "ready", "items": [
+            {"index": 0, "status": "matched",
+             "resolved_exercise": {"category": "SQUAT", "exercise_name": "GOBLET_SQUAT"}},
+            {"index": 1, "status": "exact",
+             "resolved_exercise": {"category": "PLANK", "exercise_name": "SIDE_PLANK"}},
+        ]}
+    monkeypatch.setattr(exercise_catalog, "resolve_strength_exercises", resolve)
+    mock_garmin_client.upload_workout.return_value = {"workoutId": 77, "workoutName": "Força"}
+
+    result = await app_with_builders.call_tool("create_strength_session", {
+        "name": "Força", "blocks": json.loads(json.dumps(_SESSION_BLOCKS)),
+        "warmup_seconds": 300, "description": "Notas",
+    })
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "success" and data["workout_id"] == 77
+    payload = mock_garmin_client.upload_workout.call_args.args[0]
+    assert payload["description"] == "Notas"
+    group = payload["workoutSegments"][0]["workoutSteps"][1]
+    squat = group["workoutSteps"][0]
+    assert (squat["category"], squat["exerciseName"]) == ("SQUAT", "GOBLET_SQUAT")
+    assert squat["weightValue"] == 12.0
+    assert group["workoutSteps"][1]["endConditionValue"] == 60.0
+
+
+@pytest.mark.asyncio
+async def test_create_strength_session_needs_review_uploads_nothing(
+    app_with_builders, mock_garmin_client, monkeypatch
+):
+    monkeypatch.setattr(exercise_catalog, "resolve_strength_exercises", lambda q: {
+        "status": "needs_review",
+        "items": [],
+        "unresolved_items": [{"index": 0, "status": "ambiguous", "confidence": 0.6,
+                              "alternatives": [{"category": "SQUAT", "exercise_name": "GOBLET_SQUAT"}]}],
+    })
+
+    result = await app_with_builders.call_tool("create_strength_session", {
+        "name": "Força", "blocks": json.loads(json.dumps(_SESSION_BLOCKS)),
+    })
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "needs_review"
+    assert data["unresolved"][0]["path"] == "blocks[0].exercises[0]"
+    assert data["unresolved"][0]["input"] == {"name": "goblet squat"}
+    mock_garmin_client.upload_workout.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_strength_session_catalog_unavailable_warns(
+    app_with_builders, mock_garmin_client, monkeypatch
+):
+    monkeypatch.setattr(exercise_catalog, "resolve_strength_exercises",
+                        lambda q: {"status": "catalog_unavailable"})
+    mock_garmin_client.upload_workout.return_value = {"workoutId": 78, "workoutName": "Força"}
+
+    result = await app_with_builders.call_tool("create_strength_session", {
+        "name": "Força", "blocks": json.loads(json.dumps(_SESSION_BLOCKS)),
+    })
+
+    data = json.loads(result[0][0].text)
+    assert data["workout_id"] == 78 and "catalog unavailable" in data["warning"]
+
+
+@pytest.mark.asyncio
+async def test_create_strength_session_invalid_input(app_with_builders, mock_garmin_client):
+    result = await app_with_builders.call_tool("create_strength_session", {
+        "name": "Força", "resolve_exercises": False,
+        "blocks": [{"exercises": [{"name": "x", "reps": 5, "seconds": 5}]}],
+    })
+
+    assert "Invalid strength session" in result[0][0].text
+    mock_garmin_client.upload_workout.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_strength_session_upload_error(app_with_builders, mock_garmin_client):
+    mock_garmin_client.upload_workout.side_effect = Exception("API down")
+
+    result = await app_with_builders.call_tool("create_strength_session", {
+        "name": "Força", "resolve_exercises": False,
+        "blocks": [{"exercises": [{"name": "x", "reps": 5}]}],
+    })
+
+    assert "Error creating strength session" in result[0][0].text

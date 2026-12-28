@@ -23,6 +23,7 @@ ADDITIVE_TOOLS = frozenset(
         "create_manual_activity",
         "create_run_interval_workout",
         "create_run_workout",
+        "create_strength_session",
         "create_strength_workout",
         "create_swim_workout",
         "create_walk_run_workout",

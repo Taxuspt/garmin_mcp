@@ -108,6 +108,10 @@
       "description": "Create a continuous run workout and upload it to Garmin Connect."
     },
     {
+      "name": "create_strength_session",
+      "description": "Create a strength workout made of rounds (circuits, supersets) and upload it."
+    },
+    {
       "name": "create_strength_workout",
       "description": "Create a strength workout and upload it to Garmin Connect."
     },

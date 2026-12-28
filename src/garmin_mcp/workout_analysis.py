@@ -8,7 +8,7 @@ def block(value):
 
 def analyze_workout(workout, expected_distance_m=None):
     totals = dict(total_distance_m=0, total_rest_s=0, total_timed_duration_s=0,
-                  open_ended_step_count=0)
+                  open_ended_step_count=0, total_reps=0)
     issues = []
     duration = 0
     duration_complete = True
@@ -50,7 +50,7 @@ def analyze_workout(workout, expected_distance_m=None):
                 continue
             last = step
             condition = block(step.get("endCondition"))
-            key = condition.get("conditionTypeKey") or {1: "lap.button", 2: "time", 3: "distance"}.get(condition.get("conditionTypeId"))
+            key = condition.get("conditionTypeKey") or {1: "lap.button", 2: "time", 3: "distance", 10: "reps"}.get(condition.get("conditionTypeId"))
             rest = block(step.get("stepType")).get("stepTypeId") == 5 or block(step.get("stepType")).get("stepTypeKey") == "rest"
             if key in ("time", "distance"):
                 value = number(step.get("endConditionValue"), p + ".endConditionValue")
@@ -72,6 +72,12 @@ def analyze_workout(workout, expected_distance_m=None):
                         duration += value * multiplier / ((a + b) / 2)
                     else:
                         duration_complete = False
+            elif key == "reps":
+                # A rep count is a defined end, not an open one; its time is unknown.
+                value = number(step.get("endConditionValue"), p + ".endConditionValue")
+                if value is not None:
+                    totals["total_reps"] += value * multiplier
+                duration_complete = distance_complete = False
             else:
                 totals["open_ended_step_count"] += multiplier
                 duration_complete = False
