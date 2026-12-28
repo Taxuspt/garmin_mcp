@@ -444,6 +444,7 @@ def register_tools(app):
         fat_grams: Optional[int] = None,
         protein_grams: Optional[int] = None,
         target_date: Optional[str] = None,
+        auto_calorie_adjustment: Optional[bool] = None,
     ) -> str:
         """Update daily nutrition goals (calorie target and macronutrient targets).
 
@@ -467,9 +468,20 @@ def register_tools(app):
                   goal that this endpoint carries. Only needed when the stored
                   target date has already passed, which otherwise makes Garmin
                   reject the update; must be after `date`.
+            auto_calorie_adjustment: Optional. Garmin's "automatic calorie
+                  adjustment" setting (autoCalorieAdjustment). When on, Garmin
+                  adds the day's activity calories on top of calorie_goal;
+                  when off, calorie_goal is the whole day's target. Omit to
+                  leave the setting as it is.
         """
-        if all(v is None for v in (calorie_goal, carbs_grams, fat_grams, protein_grams)):
-            return "No fields to update — supply at least one of calorie_goal, carbs_grams, fat_grams, protein_grams."
+        if all(
+            v is None
+            for v in (calorie_goal, carbs_grams, fat_grams, protein_grams, auto_calorie_adjustment)
+        ):
+            return (
+                "No fields to update — supply at least one of calorie_goal, carbs_grams, "
+                "fat_grams, protein_grams, auto_calorie_adjustment."
+            )
         tracker = WriteTracker("set_nutrition_daily_settings", "Error updating nutrition settings")
         try:
             url = f"/nutrition-service/settings/{date}"
@@ -486,6 +498,8 @@ def register_tools(app):
                 current["targetDate"] = new_target
             if calorie_goal is not None:
                 current["calorieGoal"] = calorie_goal
+            if auto_calorie_adjustment is not None:
+                current["autoCalorieAdjustment"] = auto_calorie_adjustment
             macro_overrides = {
                 "carbs": carbs_grams,
                 "fat": fat_grams,
@@ -519,6 +533,7 @@ def register_tools(app):
                 "fat_grams": result_macros.get("fat"),
                 "protein_grams": result_macros.get("protein"),
                 "weight_goal_target_date": result.get("targetDate"),
+                "auto_calorie_adjustment": result.get("autoCalorieAdjustment"),
             }, indent=2)
         except Exception as e:
             return tracker.error(e)

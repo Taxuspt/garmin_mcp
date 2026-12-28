@@ -9,6 +9,7 @@ from garmin_mcp import (
     _resolve_stateless_http,
     _VALID_TRANSPORTS,
 )
+from garmin_mcp.http_auth import is_loopback
 
 
 class TestParseTransportConfig:
@@ -50,6 +51,13 @@ class TestParseTransportConfig:
             _, host, _ = _parse_transport_config()
         assert host == "127.0.0.1"
 
+    @pytest.mark.parametrize("value", ["", "  "])
+    def test_blank_host_falls_back_to_loopback(self, value):
+        """asyncio binds every interface for host="", so blank must not pass through."""
+        with patch.dict(os.environ, {"GARMIN_MCP_HOST": value}):
+            _, host, _ = _parse_transport_config()
+        assert host == "127.0.0.1"
+
     def test_custom_port_is_read(self):
         with patch.dict(os.environ, {"GARMIN_MCP_PORT": "9000"}):
             _, _, port = _parse_transport_config()
@@ -83,3 +91,8 @@ class TestResolveStatelessHttp:
         with patch.dict(os.environ, {"GARMIN_MCP_STATELESS_HTTP": "maybe"}):
             with pytest.raises(ValueError, match="Invalid GARMIN_MCP_STATELESS_HTTP"):
                 _resolve_stateless_http()
+
+
+def test_empty_host_is_not_loopback():
+    """The warning about remote access depends on this for host=""."""
+    assert is_loopback("") is False

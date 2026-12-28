@@ -16,7 +16,7 @@ def app_with_builders(mock_garmin_client):
     """FastMCP app with workout_builders registered.
 
     Also configures `workouts` because workout_builders.schedule_week reuses
-    the `_is_already_scheduled` helper defined there, which reads from the
+    the `_check_already_scheduled` helper defined there, which reads from the
     `garmin_client` module-level global in workouts.py. Both modules must
     point at the same mock for the helper to see the right state.
     """
@@ -592,3 +592,23 @@ async def test_create_run_interval_workout_rejects_single_recovery_bound(
     assert "Error creating run interval workout" in text
     assert "recovery_hr_min and recovery_hr_max must both be provided together" in text
     mock_garmin_client.upload_workout.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_schedule_week_warns_when_duplicate_check_fails(
+    app_with_builders, mock_garmin_client
+):
+    mock_garmin_client.query_garmin_graphql.return_value = {
+        "errors": [{"message": "upstream timeout"}], "data": None
+    }
+    mock_garmin_client.client.post.return_value = MagicMock(
+        status_code=200, json=MagicMock(return_value={"workoutScheduleId": 555})
+    )
+
+    result = await app_with_builders.call_tool(
+        "schedule_week", {"week": [{"date": "2024-01-15", "workout_id": 123456}]}
+    )
+
+    entry = json.loads(result[0][0].text)["scheduled"][0]
+    assert entry["status"] == "scheduled"
+    assert "upstream timeout" in entry["warning"]
