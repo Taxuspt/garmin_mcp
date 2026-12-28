@@ -5,6 +5,7 @@ import json
 import datetime
 from typing import Any, Dict, List, Optional, Union
 
+from garmin_mcp.ids import validate_date
 from garmin_mcp.write_errors import WriteTracker
 
 # The garmin_client will be set by the main file
@@ -148,6 +149,7 @@ def register_tools(app):
             confirm: Set true after reviewing the preview to perform the deletion
         """
         try:
+            validate_date(date, "date")
             if not confirm:
                 data = garmin_client.get_daily_weigh_ins(date)
                 measurements = (data or {}).get("dateWeightList") or []

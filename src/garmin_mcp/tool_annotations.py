@@ -17,6 +17,7 @@ ADDITIVE_TOOLS = frozenset(
         "add_body_composition",
         "add_gear_to_activity",
         "add_hydration_data",
+        "add_jet_lag_trip",
         "add_weigh_in",
         "add_weigh_in_with_timestamps",
         "create_calendar_event",
@@ -57,6 +58,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "delete_course",
         "delete_custom_food",
         "delete_food_log",
+        "delete_jet_lag_trip",
         "delete_weigh_ins",
         "delete_workout",
         "delete_workouts",
@@ -71,6 +73,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "set_activity_feel",
         "set_activity_name",
         "set_activity_type",
+        "set_course_privacy",
         "set_heart_rate_zones",
         "set_power_zones",
         "set_nutrition_daily_settings",
@@ -80,6 +83,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "update_calendar_event",
         "update_calendar_note",
         "update_custom_food",
+        "update_jet_lag_trip",
     }
 )
 
@@ -92,8 +96,10 @@ IDEMPOTENT_TOOLS = frozenset(
         "reschedule_workout",
         "schedule_week",
         "schedule_workout",
+        "set_course_privacy",
         "update_calendar_event",
         "update_calendar_note",
+        "update_jet_lag_trip",
     }
 )
 
@@ -170,6 +176,8 @@ READ_ONLY_TOOLS = frozenset(
         "get_hrv_trend",
         "get_hydration_data",
         "get_inprogress_virtual_challenges",
+        "get_jet_lag_status",
+        "get_jet_lag_trips",
         "get_lactate_threshold",
         "get_lifestyle_logging_data",
         "get_lifestyle_logging_range",
