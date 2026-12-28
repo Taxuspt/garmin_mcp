@@ -126,3 +126,42 @@ def test_drill_type_shorthand_sets_drill_stroke():
     out = steps_of(build_swim_json("t", [kick]))[0]
     assert out["drillType"] == {"drillTypeId": 1, "drillTypeKey": "kick", "displayOrder": 1}
     assert out["strokeType"]["strokeTypeKey"] == "drill"
+
+
+@pytest.mark.parametrize("effort,instruction", [
+    (40, 1), (55, 2), (60, 3), (65, 3), (70, 4), (80, 5), (85, 6), (90, 7), (100, 7),
+    ("70%", 4), ("moderado", 4), ("fácil", 3), ("forte", 5), ("máximo", 7), ("all_out", 7),
+])
+def test_effort_becomes_swim_instruction(effort, instruction):
+    step = {**distance_step(100), "effort": effort}
+    out = steps_of(build_swim_json("t", [step], css_seconds_per_100m=115))[0]
+    assert out["secondaryTargetType"]["workoutTargetTypeId"] == 18
+    assert out["secondaryTargetType"]["workoutTargetTypeKey"] == "swim.instruction"
+    assert out["secondaryTargetValueOne"] == instruction
+    # Effort is the step's target: no CSS default pace on top of it.
+    assert out["targetType"]["workoutTargetTypeKey"] == "no.target"
+    assert "targetValueOne" not in out
+    assert "effort" not in out
+
+
+def test_effort_inside_repeat_and_other_steps_keep_css():
+    steps = [distance_step(200, "warmup"), repeat(4, [{**distance_step(100), "effort": 80}, rest_step(20)])]
+    out = steps_of(build_swim_json("t", steps, css_seconds_per_100m=115))
+    assert out[0]["targetValueOne"] == pytest.approx(100 / 115)
+    assert out[1]["workoutSteps"][0]["secondaryTargetValueOne"] == 5
+
+
+@pytest.mark.parametrize("bad", [{"effort": 120}, {"effort": "sleepy"}, {"effort": True},
+                                 {"effort": 70, "css_percent": 90}, {"effort": 70, "pace_seconds_per_100m": 100}])
+def test_effort_rejects_bad_values_and_mixes(bad):
+    with pytest.raises(ValueError):
+        build_swim_json("t", [{**distance_step(100), **bad}], css_seconds_per_100m=115)
+
+
+def test_lint_checks_swim_instruction_value():
+    step = {**distance_step(100), "effort": 70}
+    workout = build_swim_json("t", [step])
+    assert not [i for i in analyze_workout(workout)["issues"] if "INSTRUCTION" in i["code"]]
+    steps_of(workout)[0]["secondaryTargetValueOne"] = 42
+    codes = [i["code"] for i in analyze_workout(workout)["issues"]]
+    assert "UNKNOWN_SWIM_INSTRUCTION" in codes

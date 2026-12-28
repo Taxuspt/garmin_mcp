@@ -334,10 +334,13 @@ WORKOUT_STRUCTURE_REFERENCE["swimming_fields"] = {
             "on distance steps that have no target of their own. A step's own targetType is never overwritten."),
     "step_shorthands": {
         "pace_seconds_per_100m": "Absolute pace, number or [fast, slow] range; becomes pace.zone speeds.",
-        "css_percent": "Percent of CSS speed, number or range: 70 at CSS 120 s = 120/0.70 = 171 s/100 m. Needs css_seconds_per_100m.",
+        "css_percent": "Percent of CSS speed (not effort), number or range: 70 at CSS 120 s = 120/0.70 = 171 s/100 m. Needs css_seconds_per_100m.",
         "css_offset_seconds": "Seconds per 100 m added to CSS, number or range: +5 at CSS 115 s = 120 s/100 m. Needs css_seconds_per_100m.",
         "apply_css": "false keeps a distance step without the CSS default.",
         "drill_type": "kick, pull or drill; sets drillType and, unless given, stroke drill (4).",
+        "effort": ("Perceived effort for prescriptions like '@70%': a percentage (60 easy, 70 moderate, 80 hard, "
+                   "85 very hard, 90+ all out) or a name. Writes Garmin's swim.instruction secondary target; "
+                   "no pace alerts, no CSS default."),
         "stroke": "Name or ID instead of a strokeType block (free, back, breast, fly, drill, any, im, mixed).",
         "equipment": "Name or ID instead of an equipmentType block (fins, kickboard, paddles, pull_buoy, snorkel).",
     },

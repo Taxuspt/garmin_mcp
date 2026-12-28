@@ -135,3 +135,30 @@ def test_portuguese_aliases():
     assert stroke_block("bruços")["strokeTypeKey"] == "breaststroke"
     assert equipment_block("barbatanas")["equipmentTypeKey"] == "fins"
     assert drill_block("pernas")["drillTypeKey"] == "kick"
+
+
+def test_upload_validator_checks_swim_instruction():
+    from garmin_mcp.workouts import _normalize_workout_steps
+    def workout(value):
+        return {"sportType": {"sportTypeId": 4, "sportTypeKey": "swimming"}, "workoutSegments": [{"workoutSteps": [{
+            "type": "ExecutableStepDTO", "stepType": {"stepTypeId": 3, "stepTypeKey": "interval"},
+            "endCondition": {"conditionTypeId": 3, "conditionTypeKey": "distance"}, "endConditionValue": 100,
+            "targetType": {"workoutTargetTypeId": 1, "workoutTargetTypeKey": "no.target"},
+            "secondaryTargetType": {"workoutTargetTypeId": 18, "workoutTargetTypeKey": "swim.instruction"},
+            "secondaryTargetValueOne": value}]}]}
+    warnings = []
+    _normalize_workout_steps(workout(4.0), warnings)
+    assert warnings == []
+    _normalize_workout_steps(workout(42), warnings)
+    assert any("swim instruction 42" in w for w in warnings)
+    with pytest.raises(ValueError):
+        _normalize_workout_steps(workout("hard"), [])
+
+
+def test_curated_step_names_the_swim_instruction():
+    from garmin_mcp.workouts import _curate_workout_step
+    step = {"stepOrder": 1, "stepType": {"stepTypeKey": "interval"},
+            "targetType": {"workoutTargetTypeId": 1, "workoutTargetTypeKey": "no.target"},
+            "secondaryTargetType": {"workoutTargetTypeId": 18, "workoutTargetTypeKey": "swim.instruction"},
+            "secondaryTargetValueOne": 4.0}
+    assert _curate_workout_step(step)["swim_instruction"] == "moderate"

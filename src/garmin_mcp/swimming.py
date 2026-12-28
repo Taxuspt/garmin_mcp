@@ -3,7 +3,10 @@ import math
 from copy import deepcopy
 from garminconnect.workout import SwimmingWorkout
 
-from garmin_mcp.swim_enums import EQUIPMENT_TYPES, STROKE_TYPES, drill_block, equipment_block, stroke_block
+from garmin_mcp.swim_enums import (
+    EQUIPMENT_TYPES, STROKE_TYPES, SWIM_INSTRUCTION_TARGET, drill_block, effort_instruction_id, equipment_block,
+    stroke_block,
+)
 
 METER = {"unitId": 1, "unitKey": "meter", "factor": 100}
 SPORT = {"sportTypeId": 4, "sportTypeKey": "swimming"}
@@ -17,7 +20,7 @@ EQUIPMENT = EQUIPMENT_TYPES
 # Builder-only step fields. They are turned into Garmin fields and removed
 # before upload.
 SHORTHAND_FIELDS = ("pace_seconds_per_100m", "css_percent", "css_offset_seconds", "apply_css",
-                    "stroke", "equipment", "drill_type")
+                    "stroke", "equipment", "drill_type", "effort")
 
 
 def _positive(value, label):
@@ -67,6 +70,19 @@ def _apply_shorthands(step, path, css_seconds_per_100m):
             raise ValueError(f"{path}: give drill_type or drillType, not both")
         step["drillType"] = drill_block(step.pop("drill_type"))
         step.setdefault("strokeType", stroke_block("drill"))
+
+    effort = step.pop("effort", None)
+    if effort is not None:
+        if step.get("secondaryTargetType") is not None:
+            raise ValueError(f"{path}: give effort or secondaryTargetType, not both")
+        step["secondaryTargetType"] = dict(SWIM_INSTRUCTION_TARGET)
+        step["secondaryTargetValueOne"] = effort_instruction_id(effort)
+        if any(step.get(f) is not None for f in ("pace_seconds_per_100m", "css_percent", "css_offset_seconds")):
+            raise ValueError(f"{path}: effort is the step's target; do not combine it with a pace shorthand")
+        if not isinstance(step.pop("apply_css", True), bool):
+            raise ValueError(f"{path}.apply_css must be true or false")
+        step.setdefault("targetType", dict(NO_TARGET))
+        return
 
     pace = step.pop("pace_seconds_per_100m", None)
     percent = step.pop("css_percent", None)
@@ -128,7 +144,9 @@ def build_swim_json(name, steps, pool_length_m=25, css_seconds_per_100m=None, de
     (seconds per 100 m added to CSS, number or range; +5 = 5 s slower)
     instead. Set apply_css false on a distance step to leave it without a
     pace target. drill_type (kick, pull, drill) sets a drillType block and,
-    unless given, stroke drill.
+    unless given, stroke drill. effort (a percentage such as 70, or a name
+    such as "moderate") sets Garmin's swim instruction instead of a pace;
+    such a step never gets the CSS default.
 
     Non-fatal findings (unknown stroke IDs, lint warnings) are appended to
     warnings when a list is given.

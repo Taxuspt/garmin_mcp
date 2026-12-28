@@ -597,15 +597,26 @@ def register_tools(app):
           own. It is not an offset from the watch's CSS setting.
         - Per step, pace_seconds_per_100m: absolute pace, a number or a
           [fast, slow] range, e.g. [110, 120].
-        - Per step, css_percent: percent of CSS speed, a number or a range,
-          e.g. 70 or [60, 70]. 70 at CSS 120 s means 120/0.70 = 171 s/100 m.
-          Needs css_seconds_per_100m.
+        - Per step, effort: perceived effort, a percentage or a name. Use it
+          for prescriptions like "4x100 @70%": the percentage is effort, not
+          a share of CSS. It becomes Garmin's swim instruction, shown on the
+          watch as text without pace alerts: 60 easy, 70 moderate, 80 hard,
+          85 very hard, 90+ all out (below 60: very easy, below 50: recovery).
+          Names: recovery, very_easy, easy, moderate, hard, very_hard,
+          all_out, fast, ascend, descend (Portuguese names work too). A step
+          with effort never gets the CSS default.
+        - Per step, css_percent: percent of CSS *speed*, a number or a range,
+          e.g. 95 or [95, 100]. 70 at CSS 120 s means 120/0.70 = 171 s/100 m,
+          much slower than "70% effort". Needs css_seconds_per_100m.
+        - Per step, css_offset_seconds: seconds per 100 m added to CSS, a
+          number or a range, e.g. 5 = CSS + 5 s. Needs css_seconds_per_100m.
         - Per step, apply_css: false keeps a distance step without a pace target.
         - A step's own targetType is never overwritten.
 
-        Per step, stroke and equipment accept names instead of full blocks:
-        stroke free/back/breast/fly/drill/any, equipment fins/kickboard/
-        paddles/pull_buoy/snorkel. See workout://reference/structure.
+        Per step, stroke, equipment and drill_type accept names instead of
+        full blocks: stroke free/back/breast/fly/drill/any/im/mixed, equipment
+        fins/kickboard/paddles/pull_buoy/snorkel, drill_type kick/pull/drill.
+        See workout://reference/structure.
 
         description: optional workout notes shown in Garmin Connect.
         Creates immediately when called; no confirm argument is required.

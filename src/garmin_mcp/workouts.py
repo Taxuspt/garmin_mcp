@@ -6,9 +6,10 @@ import re
 import sys
 import datetime
 from garmin_mcp.workout_analysis import analyze_workout
-from garmin_mcp.swim_enums import ENUM_FIELDS, check_enum_block
+from garmin_mcp.swim_enums import ENUM_FIELDS, check_enum_block, check_instruction_target
 from garmin_mcp.garmin_workout_types import (
-    CONDITION_TYPES, DRILL_TYPES, EQUIPMENT_TYPES, SPORT_TYPES, STEP_TYPES, STROKE_TYPES, TARGET_TYPES,
+    CONDITION_TYPES, DRILL_TYPES, EQUIPMENT_TYPES, SPORT_TYPES, STEP_TYPES, STROKE_TYPES, SWIM_INSTRUCTION_TYPES,
+    TARGET_TYPES,
     SNAPSHOT_DATE, compare_with_live,
 )
 from typing import Any, Dict, List, Optional, Union
@@ -341,6 +342,11 @@ def _validate_enum_blocks(step: dict, path: str, warnings: Optional[list] = None
         unknown = set(value) - allowed
         if unknown:
             raise ValueError(f"{path}.{field}: unknown properties {sorted(unknown)}")
+    for found in check_instruction_target(step, path):
+        if found["severity"] == "error":
+            raise ValueError(f"{found['path']}: {found['message']}")
+        if warnings is not None:
+            warnings.append(f"{found['path']}: {found['message']}")
 
 
 def _check_sport_types(workout_data: dict, warnings: Optional[list] = None) -> None:
@@ -696,6 +702,12 @@ def _curate_workout_step(step: dict) -> dict:
         unit_field='secondaryTargetValueUnit',
         prefix='secondary_',
     )
+    secondary = step.get('secondaryTargetType')
+    if isinstance(secondary, dict) and secondary.get('workoutTargetTypeKey') == 'swim.instruction':
+        try:
+            curated['swim_instruction'] = SWIM_INSTRUCTION_TYPES.get(int(step.get('secondaryTargetValueOne')))
+        except (TypeError, ValueError):
+            pass
     # Swim stroke / equipment / drill info (Garmin returns these as nested dicts;
     # previously dropped entirely -- strokeType/equipmentType/drillType are real
     # fields Garmin provides for swim steps, unrelated to secondaryTargetValueOne).

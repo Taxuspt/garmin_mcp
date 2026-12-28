@@ -1,7 +1,7 @@
 """Pure workout accounting. Garmin estimates are deliberately not used."""
 import math
 
-from garmin_mcp.swim_enums import ENUM_FIELDS, check_enum_block
+from garmin_mcp.swim_enums import ENUM_FIELDS, check_enum_block, check_instruction_target
 
 
 def block(value):
@@ -59,6 +59,7 @@ def analyze_workout(workout, expected_distance_m=None, allow_trailing_rest=False
             for field in ENUM_FIELDS:
                 if isinstance(step.get(field), dict):
                     issues.extend(check_enum_block(field, step[field], p, repair=False))
+            issues.extend(check_instruction_target(step, p))
             condition = block(step.get("endCondition"))
             key = condition.get("conditionTypeKey") or {1: "lap.button", 2: "time", 3: "distance"}.get(condition.get("conditionTypeId"))
             rest = block(step.get("stepType")).get("stepTypeId") == 5 or block(step.get("stepType")).get("stepTypeKey") == "rest"

@@ -6,7 +6,7 @@ resource, so the four can never disagree. The maps are Garmin's own
 dictionaries (garmin_workout_types.py). IDs outside them are passed through
 with a warning, never rejected, because Garmin adds entries over time.
 """
-from garmin_mcp.garmin_workout_types import DRILL_TYPES, EQUIPMENT_TYPES, STROKE_TYPES
+from garmin_mcp.garmin_workout_types import DRILL_TYPES, EQUIPMENT_TYPES, STROKE_TYPES, SWIM_INSTRUCTION_TYPES
 
 # Friendly names accepted by the builder's "stroke" / "equipment" shorthands.
 STROKE_ALIASES = {
@@ -37,6 +37,25 @@ DRILL_ALIASES = {
     "pull": 2, "bracos": 2, "braços": 2,
     "drill": 3,
 }
+
+# Garmin's swim effort instructions (target swim.instruction, ID 18), by name.
+EFFORT_ALIASES = {
+    "recovery": 1, "recuperacao": 1, "recuperação": 1,
+    "very_easy": 2, "muito_facil": 2, "muito_fácil": 2,
+    "easy": 3, "facil": 3, "fácil": 3, "leve": 3,
+    "moderate": 4, "moderado": 4, "medio": 4, "médio": 4,
+    "hard": 5, "forte": 5, "dificil": 5, "difícil": 5,
+    "very_hard": 6, "muito_forte": 6,
+    "all_out": 7, "max": 7, "maximum": 7, "maximo": 7, "máximo": 7,
+    "fast": 8, "rapido": 8, "rápido": 8,
+    "ascend": 9, "descend": 10,
+}
+
+# Effort percentage -> instruction ID: the lowest band the percentage reaches.
+# 60 easy, 70 moderate, 80 hard, 85 very hard, 90 and above all out.
+EFFORT_PERCENT_BANDS = ((90, 7), (85, 6), (80, 5), (70, 4), (60, 3), (50, 2), (0, 1))
+
+SWIM_INSTRUCTION_TARGET = {"workoutTargetTypeId": 18, "workoutTargetTypeKey": "swim.instruction", "displayOrder": 18}
 
 ENUM_FIELDS = {
     "strokeType": ("strokeTypeId", "strokeTypeKey", STROKE_TYPES),
@@ -77,6 +96,43 @@ def drill_block(value) -> dict:
     """Full drillType block (kick, pull, drill) from an ID or a friendly name."""
     ident = _resolve(value, DRILL_ALIASES, DRILL_TYPES, "drill type")
     return {"drillTypeId": ident, "drillTypeKey": DRILL_TYPES.get(ident), "displayOrder": ident}
+
+
+def effort_instruction_id(value) -> int:
+    """Instruction ID from an effort percentage (0-100, or "70%") or a name."""
+    if isinstance(value, bool):
+        raise ValueError(f"effort must be a percentage or a name, got {value!r}")
+    if isinstance(value, str):
+        text = value.strip().lower().rstrip("%").strip()
+        try:
+            value = float(text)
+        except ValueError:
+            key = text.replace("-", "_").replace(" ", "_")
+            if key in EFFORT_ALIASES:
+                return EFFORT_ALIASES[key]
+            raise ValueError(f"Unknown effort {value!r}; use a percentage or one of {sorted(EFFORT_ALIASES)}")
+    if not isinstance(value, (int, float)) or value != value or not 0 <= value <= 100:
+        raise ValueError(f"effort percentage must be between 0 and 100, got {value!r}")
+    return next(ident for floor, ident in EFFORT_PERCENT_BANDS if value >= floor)
+
+
+def check_instruction_target(step: dict, path: str) -> list[dict]:
+    """Check a swim.instruction secondary target's value against Garmin's list."""
+    target = step.get("secondaryTargetType")
+    if not isinstance(target, dict) or not (
+            target.get("workoutTargetTypeId") == 18 or target.get("workoutTargetTypeKey") == "swim.instruction"):
+        return []
+    where = f"{path}.secondaryTargetValueOne"
+    value = step.get("secondaryTargetValueOne")
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return [{"code": "INVALID_SWIM_INSTRUCTION", "path": where, "severity": "error",
+                 "message": f"swim.instruction needs an instruction ID {sorted(SWIM_INSTRUCTION_TYPES)}, got {value!r}"}]
+    if value not in SWIM_INSTRUCTION_TYPES:
+        return [{"code": "UNKNOWN_SWIM_INSTRUCTION", "path": where, "severity": "warning",
+                 "message": f"swim instruction {value} is not in the verified map {sorted(SWIM_INSTRUCTION_TYPES)}"}]
+    return []
 
 
 def check_enum_block(field: str, block: dict, path: str, repair: bool = True) -> list[dict]:
@@ -148,8 +204,14 @@ def reference() -> dict:
         "drillType": {str(k): v for k, v in DRILL_TYPES.items()},
         "drill_shape": ("{drillTypeId, drillTypeKey, displayOrder}, with strokeType 4 (drill). In Garmin's dictionary; "
                         "not yet read back from a stored workout."),
+        "swim_instruction": {str(k): v for k, v in SWIM_INSTRUCTION_TYPES.items()},
+        "swim_instruction_shape": ("Effort level shown on the watch as text, without pace alerts: primary targetType "
+                                   "no.target, secondaryTargetType {workoutTargetTypeId: 18, workoutTargetTypeKey: "
+                                   "swim.instruction}, secondaryTargetValueOne = instruction ID. The builder's effort "
+                                   "shorthand writes it."),
+        "effort_percent_bands": {f"{floor}+": SWIM_INSTRUCTION_TYPES[ident] for floor, ident in EFFORT_PERCENT_BANDS},
         "unknown_ids": ("IDs outside these maps are uploaded with a warning, not rejected. "
                         "get_workout_types lists every ID Garmin defines and what changed since this map."),
         "aliases": {"stroke": sorted(STROKE_ALIASES), "equipment": sorted(EQUIPMENT_ALIASES),
-                    "drill_type": sorted(DRILL_ALIASES)},
+                    "drill_type": sorted(DRILL_ALIASES), "effort": sorted(EFFORT_ALIASES)},
     }
