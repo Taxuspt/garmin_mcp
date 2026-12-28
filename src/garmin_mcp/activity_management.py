@@ -35,6 +35,39 @@ def configure(client):
     garmin_client = client
 
 
+# Garmin's activity search accepts only top-level activity types (parent "all",
+# typeId 17). A sub type such as strength_training (parent fitness_equipment)
+# is rejected with HTTP 400 "Activity type cannot be an activity sub type".
+_ALL_ACTIVITY_TYPES_ID = 17
+
+
+def _resolve_activity_filter(client: Any, type_key: str) -> Optional[Dict[str, Any]]:
+    """Return the parent type to search with when ``type_key`` is a sub type.
+
+    None means the key can be sent as is: it is top level, unknown, or the type
+    list could not be read (Garmin then reports its own error).
+    """
+    try:
+        types = client.get_activity_types()
+    except Exception:
+        return None
+    if not isinstance(types, list):
+        return None
+    by_id = {t.get("typeId"): t for t in types if isinstance(t, dict)}
+    match = next(
+        (t for t in by_id.values() if t.get("typeKey") == type_key), None
+    )
+    if not match:
+        return None
+    parent_id = match.get("parentTypeId")
+    if parent_id in (None, _ALL_ACTIVITY_TYPES_ID):
+        return None
+    parent = by_id.get(parent_id)
+    if not parent or not parent.get("typeKey"):
+        return None
+    return {"parent_type_key": parent["typeKey"], "type_id": match.get("typeId")}
+
+
 def _activity_preview(client: Any, activity_id: int) -> Dict[str, Any]:
     """Build a compact preview of an activity before deleting it."""
     preview: Dict[str, Any] = {"activity_id": activity_id}
@@ -209,7 +242,12 @@ def register_tools(app):
         Args:
             start_date: Start date in YYYY-MM-DD format
             end_date: End date in YYYY-MM-DD format
-            activity_type: Optional activity type filter (e.g., cycling, running, swimming)
+            activity_type: Optional activity type filter (e.g., cycling, running,
+                swimming, strength_training). Garmin's search only accepts top-level
+                types; for a sub type such as strength_training or lap_swimming the
+                tool searches its parent type and keeps only matching activities,
+                so a page can hold fewer than page_size results (or none) while
+                has_more is still true.
             page: Zero-based page number (default 0)
             page_size: Number of activities per page, max 200 (default 100)
         """
@@ -229,35 +267,45 @@ def register_tools(app):
                 "start": str(start),
                 "limit": str(page_size),
             }
+            sub_type = None
             if activity_type:
-                params["activityType"] = activity_type
+                sub_type = _resolve_activity_filter(garmin_client, activity_type)
+                params["activityType"] = (
+                    sub_type["parent_type_key"] if sub_type else activity_type
+                )
 
             activities = garmin_client.connectapi(
                 garmin_client.garmin_connect_activities,
                 params=params,
             )
+            raw_count = len(activities or [])
+            if sub_type and activities:
+                activities = [
+                    a for a in activities
+                    if (a.get("activityType") or {}).get("typeKey") == activity_type
+                ]
 
-            if not activities:
-                return json.dumps({
-                    "count": 0,
-                    "page": page,
-                    "page_size": page_size,
-                    "has_more": False,
-                    "date_range": {"start": start_date, "end": end_date},
-                    "activities": [],
-                }, indent=2)
-
-            has_more = len(activities) == page_size
+            # has_more follows the raw page from Garmin: a sub-type filter can
+            # empty a page that is not the last one.
+            has_more = raw_count == page_size
             curated: Dict[str, Any] = {
-                "count": len(activities),
+                "count": len(activities or []),
                 "page": page,
                 "page_size": page_size,
                 "has_more": has_more,
                 "date_range": {"start": start_date, "end": end_date},
                 "activities": [],
             }
+            if sub_type:
+                curated["type_filter"] = {
+                    "requested": activity_type,
+                    "searched_parent_type": sub_type["parent_type_key"],
+                    "note": "Garmin only searches top-level types; filtered here.",
+                }
             if has_more:
                 curated["next_page"] = page + 1
+            if not activities:
+                return json.dumps(curated, indent=2)
 
             for a in activities:
                 activity = {

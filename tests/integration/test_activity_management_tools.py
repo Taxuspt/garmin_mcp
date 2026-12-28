@@ -885,6 +885,95 @@ async def test_get_activities_includes_event_type(app_with_activity_management, 
     assert data["activities"][1]["event_type"] == "training"
 
 
+_TYPES_WITH_SUBTYPES = [
+    {"typeId": 17, "typeKey": "all"},
+    {"typeId": 1, "typeKey": "running", "parentTypeId": 17},
+    {"typeId": 29, "typeKey": "fitness_equipment", "parentTypeId": 17},
+    {"typeId": 13, "typeKey": "strength_training", "parentTypeId": 29},
+    {"typeId": 30, "typeKey": "elliptical", "parentTypeId": 29},
+]
+
+
+@pytest.mark.asyncio
+async def test_get_activities_by_date_sub_type_searches_parent_and_filters(
+    app_with_activity_management, mock_garmin_client
+):
+    """Garmin rejects sub types (HTTP 400); search the parent and filter."""
+    mock_garmin_client.get_activity_types.return_value = _TYPES_WITH_SUBTYPES
+    mock_garmin_client.connectapi.return_value = [
+        {"activityId": 1, "activityName": "Força", "activityType": {"typeKey": "strength_training"}},
+        {"activityId": 2, "activityName": "Elíptica", "activityType": {"typeKey": "elliptical"}},
+    ]
+
+    result = await app_with_activity_management.call_tool(
+        "get_activities_by_date",
+        {"start_date": "2026-12-14", "end_date": "2026-12-28",
+         "activity_type": "strength_training", "page_size": 2},
+    )
+
+    data = json.loads(result[0][0].text)
+    params = mock_garmin_client.connectapi.call_args.kwargs["params"]
+    assert params["activityType"] == "fitness_equipment"
+    assert [a["id"] for a in data["activities"]] == [1]
+    assert data["count"] == 1
+    # The raw page was full, so there may be more matches further on.
+    assert data["has_more"] is True and data["next_page"] == 1
+    assert data["type_filter"]["searched_parent_type"] == "fitness_equipment"
+
+
+@pytest.mark.asyncio
+async def test_get_activities_by_date_sub_type_empty_page_keeps_paging(
+    app_with_activity_management, mock_garmin_client
+):
+    mock_garmin_client.get_activity_types.return_value = _TYPES_WITH_SUBTYPES
+    mock_garmin_client.connectapi.return_value = [
+        {"activityId": 2, "activityType": {"typeKey": "elliptical"}},
+    ]
+
+    result = await app_with_activity_management.call_tool(
+        "get_activities_by_date",
+        {"start_date": "2026-12-14", "end_date": "2026-12-28",
+         "activity_type": "strength_training", "page_size": 1},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["activities"] == [] and data["count"] == 0
+    assert data["has_more"] is True
+
+
+@pytest.mark.asyncio
+async def test_get_activities_by_date_top_level_type_sent_as_is(
+    app_with_activity_management, mock_garmin_client
+):
+    mock_garmin_client.get_activity_types.return_value = _TYPES_WITH_SUBTYPES
+    mock_garmin_client.connectapi.return_value = []
+
+    await app_with_activity_management.call_tool(
+        "get_activities_by_date",
+        {"start_date": "2026-12-14", "end_date": "2026-12-28", "activity_type": "running"},
+    )
+
+    params = mock_garmin_client.connectapi.call_args.kwargs["params"]
+    assert params["activityType"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_get_activities_by_date_type_list_failure_sends_key(
+    app_with_activity_management, mock_garmin_client
+):
+    mock_garmin_client.get_activity_types.side_effect = Exception("down")
+    mock_garmin_client.connectapi.return_value = []
+
+    await app_with_activity_management.call_tool(
+        "get_activities_by_date",
+        {"start_date": "2026-12-14", "end_date": "2026-12-28",
+         "activity_type": "strength_training"},
+    )
+
+    params = mock_garmin_client.connectapi.call_args.kwargs["params"]
+    assert params["activityType"] == "strength_training"
+
+
 @pytest.mark.asyncio
 async def test_get_activities_by_date_includes_event_type(app_with_activity_management, mock_garmin_client):
     """Test get_activities_by_date returns event_type field for each activity"""
