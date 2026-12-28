@@ -112,6 +112,10 @@
       "description": "Create a strength workout and upload it to Garmin Connect."
     },
     {
+      "name": "create_swim_workout",
+      "description": "Create a pool workout using typed SwimmingWorkout validation."
+    },
+    {
       "name": "create_walk_run_workout",
       "description": "Create a walk/run interval workout and upload it to Garmin Connect."
     },
@@ -202,6 +206,10 @@
     {
       "name": "get_activity_power_in_timezones",
       "description": "Get power distribution across training zones for an activity."
+    },
+    {
+      "name": "get_activity_resampled_stream",
+      "description": "Read time-weighted 5s/30s/60s bins from one original FIT activity."
     },
     {
       "name": "get_activity_split_summaries",
@@ -316,6 +324,14 @@
       "description": "Get earned badges for user"
     },
     {
+      "name": "get_ecg_recording",
+      "description": "Get one ECG App recording: result, recording parameters, optional waveform"
+    },
+    {
+      "name": "get_ecg_recordings",
+      "description": "List ECG App recordings (rhythm result, average HR) in a date range"
+    },
+    {
       "name": "get_endurance_score",
       "description": "Get endurance score data between dates"
     },
@@ -388,6 +404,10 @@
       "description": "Get lifestyle logging data for a specific date"
     },
     {
+      "name": "get_lifestyle_logging_range",
+      "description": "Get compact lifestyle logging entries for a date range"
+    },
+    {
       "name": "get_menstrual_calendar_data",
       "description": "Get menstrual calendar data between specified dates"
     },
@@ -426,6 +446,10 @@
     {
       "name": "get_power_duration_curve",
       "description": "Get season-best Power Duration Curve across recent activities."
+    },
+    {
+      "name": "get_power_zones",
+      "description": "Get the user's saved power training zones and FTP per sport."
     },
     {
       "name": "get_pregnancy_summary",
@@ -600,6 +624,10 @@
       "description": "Match a human-friendly exercise description to Garmin's exercise catalog. Returns the exact category and exercise_name identifiers, a confidence score, and alternatives. It never creates or modifies a workout."
     },
     {
+      "name": "preview_cycling_workout",
+      "description": "Build cycling workout JSON without contacting Garmin or writing anything."
+    },
+    {
       "name": "push_workout_to_device",
       "description": "Send a workout from the workout library to a Garmin device"
     },
@@ -680,6 +708,10 @@
       "description": "Set the perceived effort (RPE) for an activity."
     },
     {
+      "name": "set_power_zones",
+      "description": "Set the FTP and/or power-zone floors for one sport."
+    },
+    {
       "name": "unschedule_workout",
       "description": "Remove a scheduled workout from the Garmin Connect calendar"
     },
@@ -706,6 +738,10 @@
     {
       "name": "upsert_and_log",
       "description": "Find-or-create a custom food then log it in one step"
+    },
+    {
+      "name": "validate_workout_structure",
+      "description": "Lint a stored workout without modifying it. Returns JSON issues and step totals."
     }
   ],
   "compatibility": {
@@ -716,7 +752,7 @@
       "linux"
     ],
     "runtimes": {
-      "python": ">=3.10"
+      "python": ">=3.12"
     }
   }
 }

@@ -772,7 +772,7 @@ def switch(api, i):
                 )
             elif i == "L":
                 # Add body composition
-                weight = 70.0
+                body_weight = 70.0
                 percent_fat = 15.4
                 percent_hydration = 54.8
                 visceral_fat_mass = 10.8
@@ -785,10 +785,10 @@ def switch(api, i):
                 visceral_fat_rating = None
                 bmi = 22.2
                 display_json(
-                    f"api.add_body_composition({today.isoformat()}, {weight}, {percent_fat}, {percent_hydration}, {visceral_fat_mass}, {bone_mass}, {muscle_mass}, {basal_met}, {active_met}, {physique_rating}, {metabolic_age}, {visceral_fat_rating}, {bmi})",
+                    f"api.add_body_composition({today.isoformat()}, {body_weight}, {percent_fat}, {percent_hydration}, {visceral_fat_mass}, {bone_mass}, {muscle_mass}, {basal_met}, {active_met}, {physique_rating}, {metabolic_age}, {visceral_fat_rating}, {bmi})",
                     api.add_body_composition(
                         today.isoformat(),
-                        weight=weight,
+                        weight=body_weight,
                         percent_fat=percent_fat,
                         percent_hydration=percent_hydration,
                         visceral_fat_mass=visceral_fat_mass,

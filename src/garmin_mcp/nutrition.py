@@ -312,7 +312,7 @@ def register_tools(app):
         """Get per-day nutrition totals for every day in a date range.
 
         Returns one lightweight entry per day (date, calories, carbs, protein,
-        fat, item_count) instead of the full per-item food log that
+        fat, item_count, goals) instead of the full per-item food log that
         get_nutrition_daily_food_log returns for a single date. Use this for
         multi-day intake analysis (e.g. mean intake for a TDEE estimate)
         instead of calling get_nutrition_daily_food_log once per day.
@@ -323,6 +323,13 @@ def register_tools(app):
         only). Both cases read as low intake in the totals alone -- exclude
         low-item_count days explicitly before averaging intake or deriving
         TDEE; don't infer "unlogged" from a low calorie total.
+
+        Each day also carries that day's nutrition goals, when Garmin
+        returns them (it does even for unlogged days). calories / carbs /
+        protein / fat are the base goals from the nutrition settings, and
+        they change when the settings change, so read them per day. The
+        adjusted_* values are Garmin's activity-adjusted targets for that
+        day: the figures the Connect app compares intake against.
 
         Maximum range: 61 days per call (Garmin's own limit for this endpoint).
 
@@ -362,14 +369,27 @@ def register_tools(app):
                 len(meal.get("loggedFoods") or [])
                 for meal in (day.get("mealDetails") or [])
             )
-            daily.append({
+            entry = {
                 "date": day.get("mealDate"),
                 "calories": content.get("calories"),
                 "carbs": content.get("carbs"),
                 "protein": content.get("protein"),
                 "fat": content.get("fat"),
                 "item_count": item_count,
-            })
+            }
+            goals = day.get("dailyNutritionGoals")
+            if isinstance(goals, dict):
+                entry["goals"] = {
+                    "calories": goals.get("calories"),
+                    "adjusted_calories": goals.get("adjustedCalories"),
+                    "carbs": goals.get("carbs"),
+                    "adjusted_carbs": goals.get("adjustedCarbs"),
+                    "protein": goals.get("protein"),
+                    "adjusted_protein": goals.get("adjustedProtein"),
+                    "fat": goals.get("fat"),
+                    "adjusted_fat": goals.get("adjustedFat"),
+                }
+            daily.append(entry)
 
         return json.dumps({
             "start_date": start_date,
@@ -424,6 +444,7 @@ def register_tools(app):
         fat_grams: Optional[int] = None,
         protein_grams: Optional[int] = None,
         target_date: Optional[str] = None,
+        auto_calorie_adjustment: Optional[bool] = None,
     ) -> str:
         """Update daily nutrition goals (calorie target and macronutrient targets).
 
@@ -447,9 +468,20 @@ def register_tools(app):
                   goal that this endpoint carries. Only needed when the stored
                   target date has already passed, which otherwise makes Garmin
                   reject the update; must be after `date`.
+            auto_calorie_adjustment: Optional. Garmin's "automatic calorie
+                  adjustment" setting (autoCalorieAdjustment). When on, Garmin
+                  adds the day's activity calories on top of calorie_goal;
+                  when off, calorie_goal is the whole day's target. Omit to
+                  leave the setting as it is.
         """
-        if all(v is None for v in (calorie_goal, carbs_grams, fat_grams, protein_grams)):
-            return "No fields to update — supply at least one of calorie_goal, carbs_grams, fat_grams, protein_grams."
+        if all(
+            v is None
+            for v in (calorie_goal, carbs_grams, fat_grams, protein_grams, auto_calorie_adjustment)
+        ):
+            return (
+                "No fields to update — supply at least one of calorie_goal, carbs_grams, "
+                "fat_grams, protein_grams, auto_calorie_adjustment."
+            )
         tracker = WriteTracker("set_nutrition_daily_settings", "Error updating nutrition settings")
         try:
             url = f"/nutrition-service/settings/{date}"
@@ -466,6 +498,8 @@ def register_tools(app):
                 current["targetDate"] = new_target
             if calorie_goal is not None:
                 current["calorieGoal"] = calorie_goal
+            if auto_calorie_adjustment is not None:
+                current["autoCalorieAdjustment"] = auto_calorie_adjustment
             macro_overrides = {
                 "carbs": carbs_grams,
                 "fat": fat_grams,
@@ -499,6 +533,7 @@ def register_tools(app):
                 "fat_grams": result_macros.get("fat"),
                 "protein_grams": result_macros.get("protein"),
                 "weight_goal_target_date": result.get("targetDate"),
+                "auto_calorie_adjustment": result.get("autoCalorieAdjustment"),
             }, indent=2)
         except Exception as e:
             return tracker.error(e)

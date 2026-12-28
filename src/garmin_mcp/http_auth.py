@@ -30,7 +30,7 @@ def resolve_http_token() -> str | None:
 def is_loopback(host: str) -> bool:
     """True when the bind address only accepts connections from this machine."""
     host = host.strip().strip("[]").lower()
-    if host in ("localhost", ""):
+    if host == "localhost":
         return True
     try:
         return ipaddress.ip_address(host).is_loopback
