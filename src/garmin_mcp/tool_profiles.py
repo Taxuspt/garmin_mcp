@@ -1,6 +1,6 @@
 """Built-in tool profiles for GARMIN_TOOL_PROFILE.
 
-The server registers 172 tools. A profile narrows that to one area so an LLM
+The server registers 185 tools. A profile narrows that to one area so an LLM
 client carries less context, without the user having to list tool names in
 GARMIN_ENABLED_TOOLS. Each profile is a set of registered tool names; a unit
 test checks every name here against the tools the modules actually register,
@@ -90,6 +90,12 @@ HEALTH_TOOLS = CORE_TOOLS | frozenset(
         "get_menstrual_calendar_data",
         "get_menstrual_data_for_date",
         "get_pregnancy_summary",
+        # jet_lag
+        "add_jet_lag_trip",
+        "delete_jet_lag_trip",
+        "get_jet_lag_status",
+        "get_jet_lag_trips",
+        "update_jet_lag_trip",
         # ecg
         "get_ecg_recording",
         "get_ecg_recordings",
@@ -143,6 +149,7 @@ ACTIVITIES_TOOLS = CORE_TOOLS | frozenset(
         "download_course_gpx",
         "get_course_details",
         "get_courses",
+        "set_course_privacy",
         "upload_course",
     }
 )
@@ -182,6 +189,13 @@ WORKOUTS_TOOLS = CORE_TOOLS | frozenset(
         "schedule_week",
         # calendar_events
         "get_calendar_events",
+        "create_calendar_event",
+        "create_calendar_note",
+        "delete_calendar_event",
+        "delete_calendar_note",
+        "get_calendar_notes",
+        "update_calendar_event",
+        "update_calendar_note",
     }
 )
 
