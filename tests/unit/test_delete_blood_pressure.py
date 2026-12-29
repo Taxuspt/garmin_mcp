@@ -130,7 +130,7 @@ async def test_silent_noop_delete_is_reported(client):
 async def test_invalid_date(client):
     out = await _call({"date": "12/01/2026"})
 
-    assert "Invalid date" in out
+    assert "Invalid date" in json.dumps(out)
     client.get_blood_pressure.assert_not_called()
 
 

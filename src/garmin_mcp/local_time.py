@@ -44,7 +44,9 @@ def resolve_local_time(value: Optional[str], client=None) -> datetime.datetime:
 
     - "YYYY-MM-DD": that day at DATE_ONLY_TIME in the user's zone.
     - "YYYY-MM-DDTHH:MM[:SS]": wall-clock time in the user's zone.
-    - A timestamp with an offset (or "Z") keeps its offset.
+    - A timestamp with an offset (or "Z") keeps its instant. With a client it
+      is converted to the user's zone, because Garmin files the entry under the
+      local date; without one, or if that zone is unknown, it keeps its offset.
     - None or an empty string: now in the user's zone.
 
     The user's zone is GARMIN_TZ if set. Otherwise it is the Garmin profile's
@@ -77,7 +79,13 @@ def resolve_local_time(value: Optional[str], client=None) -> datetime.datetime:
         ) from e
 
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=zone())
+        return dt.replace(tzinfo=zone())
+    if client is not None:
+        user_zone = zone()
+        # GARMIN_TZ and the profile give a ZoneInfo. Anything else is the
+        # library's fallback to the host's zone, a worse guess than the offset.
+        if isinstance(user_zone, ZoneInfo):
+            dt = dt.astimezone(user_zone)
     return dt
 
 

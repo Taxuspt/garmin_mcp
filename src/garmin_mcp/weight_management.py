@@ -222,9 +222,12 @@ def register_tools(app):
             weight: Weight value
             unit_key: Unit of weight ('kg' or 'lbs'; 'lb' is accepted as an alias)
             timestamp: When the weigh-in was taken, as YYYY-MM-DDTHH:MM[:SS]
-                with an optional UTC offset. Without an offset, GARMIN_TZ is
-                used if set, otherwise the Garmin profile's time zone.
-                Defaults to now in that zone.
+                with an optional UTC offset. Without an offset it is read in
+                GARMIN_TZ if set, otherwise in the Garmin profile's time zone.
+                With one, it is converted to that zone, which sets the day the
+                weigh-in is recorded on. Defaults to now. To record a weigh-in
+                in another zone's local time, for example while travelling, use
+                add_weigh_in_with_timestamps with both timestamps.
         """
         tracker = WriteTracker("add_weigh_in", "Error adding weight measurement")
         try:
@@ -267,14 +270,15 @@ def register_tools(app):
         If both timestamps are omitted, the current time is used. If only
         date_timestamp is given, the GMT timestamp is derived from it. Both
         cases use GARMIN_TZ if set, otherwise the Garmin profile's time zone.
+        If both are given, they are sent as they are.
 
         Args:
             weight: Weight value
             unit_key: Unit of weight ('kg' or 'lbs'; 'lb' is accepted as an alias)
             date_timestamp: Local timestamp in format YYYY-MM-DDThh:mm:ss, with
-                an optional UTC offset that overrides that time zone (required
-                if gmt_timestamp is given -- it sets the day the weigh-in is
-                recorded on)
+                an optional UTC offset (required if gmt_timestamp is given --
+                it sets the day the weigh-in is recorded on). Without
+                gmt_timestamp, a time with an offset is converted to that zone.
             gmt_timestamp: GMT timestamp in format YYYY-MM-DDThh:mm:ss
         """
         tracker = WriteTracker(

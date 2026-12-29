@@ -174,13 +174,9 @@ def register_tools(app):
                 )
             }
 
-        try:
-            datetime.date.fromisoformat(date)
-        except (TypeError, ValueError):
-            return f"Invalid date {date!r}: use YYYY-MM-DD"
-
         tracker = WriteTracker("delete_blood_pressure", "Error deleting blood pressure reading")
         try:
+            validate_date(date, "date")
             readings = readings_on(date)
             if not confirm:
                 return json.dumps({
