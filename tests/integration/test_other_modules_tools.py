@@ -8,8 +8,7 @@ Tests tools from:
 - data_management (3 tools)
 - gear_management (3 tools)
 - womens_health (3 tools)
-- __init__ / main (1 tool - list_activities)
-Total: 27 tools
+Total: 26 tools. Recent activity listing is tested with activity_management.
 """
 import json
 import logging
@@ -24,6 +23,7 @@ from garminconnect import (
     GarminConnectTooManyRequestsError,
 )
 
+import garmin_mcp
 from garmin_mcp import (
     devices,
     weight_management,
@@ -222,6 +222,8 @@ async def test_push_workout_to_device_explicit_device(app_with_devices, mock_gar
     assert data["status"] == "success"
     assert data["device_id"] == 3456789012
     assert data["workout_name"] == "Upper Body A"
+    # Garmin only confirms the queueing, not that the watch accepts the workout.
+    assert "a compatible device receives it" in data["message"]
     mock_garmin_client.get_device_last_used.assert_not_called()
     args, kwargs = mock_garmin_client.client.post.call_args
     assert args == ("connectapi", "device-service/devicemessage/messages")
@@ -541,6 +543,60 @@ async def test_add_weigh_in_with_timestamps_requires_local_with_gmt(
     mock_garmin_client.add_weigh_in_with_timestamps.assert_not_called()
 
 
+HEALTH_WRITES = [
+    (weight_management, "add_weigh_in", {"weight": 70.5}),
+    (weight_management, "add_weigh_in_with_timestamps", {
+        "weight": 70.5, "date_timestamp": "2024-01-15T07:30:00",
+    }),
+    (data_management, "add_body_composition", {"date": "2024-01-15", "weight": 70.5}),
+    (data_management, "set_blood_pressure", {"systolic": 120, "diastolic": 80, "pulse": 65}),
+    (data_management, "add_hydration_data", {
+        "value_in_ml": 500, "cdate": "2024-01-15", "timestamp": "2024-01-15T10:00:00",
+    }),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module, tool_name, arguments", HEALTH_WRITES)
+@pytest.mark.parametrize("exc, committed", [
+    (requests.exceptions.ReadTimeout("read timed out"), "unknown"),
+    (GarminConnectConnectionError("API Error 504 - gateway timeout"), "unknown"),
+    (GarminConnectConnectionError("API Error 400 - rejected"), False),
+    (requests.exceptions.JSONDecodeError("Expecting value", "", 0), True),
+])
+async def test_health_write_failure_says_whether_it_was_saved(
+    mock_garmin_client, module, tool_name, arguments, exc, committed
+):
+    getattr(mock_garmin_client, tool_name).side_effect = exc
+    module.configure(mock_garmin_client)
+    app = module.register_tools(FastMCP("Test Health Writes"))
+
+    result = await app.call_tool(tool_name, arguments)
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "error"
+    assert data["tool"] == tool_name
+    assert data["write_committed"] == committed
+    assert ("before retrying" in data.get("hint", "")) == (committed == "unknown")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module, tool_name, arguments", HEALTH_WRITES)
+async def test_health_write_without_a_login_was_not_saved(module, tool_name, arguments):
+    def failed_login():
+        raise RuntimeError("Garmin login requires an MFA code")
+
+    login = garmin_mcp._PendingGarminClient(timeout=5).start(failed_login)
+    module.configure(garmin_mcp._GarminProxy(login, timeout=0))
+    app = module.register_tools(FastMCP("Test Health Writes"))
+
+    result = await app.call_tool(tool_name, arguments)
+
+    data = json.loads(result[0][0].text)
+    assert "MFA code" in data["message"]
+    assert data["write_committed"] is False
+
+
 # User Profile module tests
 @pytest.fixture
 def app_with_user_profile(mock_garmin_client):
@@ -769,8 +825,11 @@ def app_with_data_management(mock_garmin_client):
 
 
 @pytest.mark.asyncio
-async def test_add_body_composition_tool(app_with_data_management, mock_garmin_client):
+async def test_add_body_composition_tool(app_with_data_management, mock_garmin_client, monkeypatch):
     """Test add_body_composition tool"""
+    from datetime import datetime, timezone
+
+    monkeypatch.delenv("GARMIN_TZ", raising=False)
     add_response = {"status": "success", "message": "Body composition added"}
     mock_garmin_client.add_body_composition.return_value = add_response
     result = await app_with_data_management.call_tool(
@@ -778,8 +837,10 @@ async def test_add_body_composition_tool(app_with_data_management, mock_garmin_c
         {"date": "2024-01-15", "weight": 70.0, "percent_fat": 15.0}
     )
     assert result is not None
+    # A date alone represents noon UTC when GARMIN_TZ is not set, sent with
+    # its offset so garminconnect never reinterprets it in another zone.
     mock_garmin_client.add_body_composition.assert_called_once_with(
-        "2024-01-15",
+        datetime(2024, 1, 15, 12, tzinfo=timezone.utc).isoformat(timespec="seconds"),
         weight=70.0,
         percent_fat=15.0,
         percent_hydration=None,
@@ -825,8 +886,12 @@ async def test_body_composition_documents_mass_and_energy_units(app_with_data_ma
 
 
 @pytest.mark.asyncio
-async def test_set_blood_pressure_tool(app_with_data_management, mock_garmin_client):
+async def test_set_blood_pressure_tool(app_with_data_management, mock_garmin_client, monkeypatch):
     """Test set_blood_pressure tool"""
+    from datetime import datetime, timezone
+
+    monkeypatch.delenv("GARMIN_TZ", raising=False)
+    before = datetime.now(timezone.utc).replace(microsecond=0)
     add_response = {"status": "success", "message": "Blood pressure added"}
     mock_garmin_client.set_blood_pressure.return_value = add_response
     result = await app_with_data_management.call_tool(
@@ -834,7 +899,14 @@ async def test_set_blood_pressure_tool(app_with_data_management, mock_garmin_cli
         {"systolic": 120, "diastolic": 80, "pulse": 65}
     )
     assert result is not None
-    mock_garmin_client.set_blood_pressure.assert_called_once_with(120, 80, 65, notes=None)
+    after = datetime.now(timezone.utc).replace(microsecond=0)
+    mock_garmin_client.set_blood_pressure.assert_called_once()
+    args, kwargs = mock_garmin_client.set_blood_pressure.call_args
+    assert args == (120, 80, 65)
+    assert kwargs["notes"] is None
+    sent = datetime.fromisoformat(kwargs["timestamp"])
+    assert sent.utcoffset().total_seconds() == 0
+    assert before <= sent <= after
 
 
 @pytest.mark.asyncio

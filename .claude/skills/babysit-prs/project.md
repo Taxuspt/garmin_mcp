@@ -76,7 +76,7 @@ Run the full suite (not just the changed module) to catch regressions.
 
 ```
 garminconnect==0.3.2   ← pinned; upgrade is a design decision
-mcp>=1.28.1,<2         ← mcp 2.x renamed FastMCP; cap until ported
+mcp>=1.30.0,<2         ← mcp 2.x renamed FastMCP; cap until ported
 requires-python>=3.10  ← 3.12 minimum is a pending design decision
 ```
 
