@@ -5,6 +5,8 @@ import json
 import datetime
 from typing import Any, Dict, List, Optional, Union
 
+from garmin_mcp.local_time import read_timezone
+
 # The garmin_client will be set by the main file
 garmin_client = None
 
@@ -13,6 +15,44 @@ def configure(client):
     """Configure the module with the Garmin client instance"""
     global garmin_client
     garmin_client = client
+
+
+_LIFESTYLE_MAX_DAYS = 90
+
+
+def _lifestyle_entry(log: Dict[str, Any]) -> Dict[str, Any]:
+    """One behaviour as name/category, plus amounts actually logged."""
+    entry: Dict[str, Any] = {"name": log.get("name"), "category": log.get("category")}
+    amounts = {
+        d.get("subTypeName"): d["amount"]
+        for d in log.get("details") or []
+        if isinstance(d, dict) and d.get("amount")
+    }
+    if amounts:
+        entry["amounts"] = amounts
+    return entry
+
+
+def _compact_lifestyle_day(
+    data: Any, include_no: bool = False
+) -> Optional[Dict[str, Any]]:
+    """Reduce a dailyLog response to the YES (and optionally NO) behaviours.
+
+    Garmin returns every tracked behaviour each day; ``logStatus`` is YES or
+    NO once the day is filled in and missing before that (quantity
+    behaviours then carry only the sub-type catalogue, no amounts).
+    Returns None when nothing was logged that day.
+    """
+    logs = data.get("dailyLogsReport") if isinstance(data, dict) else None
+    logs = [log for log in logs or [] if isinstance(log, dict)]
+    yes = [_lifestyle_entry(log) for log in logs if log.get("logStatus") == "YES"]
+    no = [log.get("name") for log in logs if log.get("logStatus") == "NO"]
+    if not yes and not no:
+        return None
+    day: Dict[str, Any] = {"yes": yes}
+    if include_no:
+        day["no"] = no
+    return day
 
 
 def _as_snapshot_list(payload: Any) -> List[Dict[str, Any]]:
@@ -25,11 +65,11 @@ def _as_snapshot_list(payload: Any) -> List[Dict[str, Any]]:
 
 
 def _recovery_state(remaining_hours: Optional[float], phrase: Any) -> str:
-    """Map remaining hours / Garmin change phrase to a coarse state."""
-    if phrase == "REACHED_ZERO" or remaining_hours == 0:
-        return "recovered"
+    """Derive the recovery state from the remaining hours, falling back to the change phrase."""
     if remaining_hours is None:
-        return "unknown"
+        return "recovered" if phrase == "REACHED_ZERO" else "unknown"
+    if remaining_hours <= 0:
+        return "recovered"
     if remaining_hours <= 6:
         return "nearly_recovered"
     if remaining_hours <= 24:
@@ -40,13 +80,11 @@ def _recovery_state(remaining_hours: Optional[float], phrase: Any) -> str:
 def _hours_from_recovery_minutes(minutes: Any, phrase: Any = None) -> Optional[float]:
     """Convert Garmin recovery minutes to hours.
 
-    When ``recoveryTimeChangePhrase`` is ``REACHED_ZERO``, Garmin keeps the last
-    assigned minute value even though the clock has drained to zero.
+    ``recoveryTime`` is the live countdown; ``recoveryTimeChangePhrase`` can be
+    stale after a workout, so it is only a fallback when no value is present.
     """
-    if phrase == "REACHED_ZERO":
-        return 0.0
     if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
-        return None
+        return 0.0 if phrase == "REACHED_ZERO" else None
     if minutes < 0:
         return None
     return round(float(minutes) / 60.0, 1)
@@ -231,9 +269,9 @@ def _collect_recovery_time(
 
     if now is None:
         now = datetime.datetime.now(datetime.timezone.utc)
-    # The tool's default date is server-local today. A current estimate from
+    # The tool's default date is the user's local today. A current estimate from
     # recent activities cannot establish the recovery clock on another day.
-    is_today = date_str == now.astimezone().date().isoformat()
+    is_today = date_str == now.astimezone(read_timezone()).date().isoformat()
     if is_today:
         curated = _recovery_from_recent_activities(client, now, source_errors)
         if curated:
@@ -591,6 +629,9 @@ def register_tools(app):
         and null values rather than zeros, so a missing day never silently
         enters an average as zero.
 
+        The current date is determined by GARMIN_TZ if set, otherwise by the
+        server's local time zone.
+
         Maximum range: 28 days per call (Garmin's own limit for this endpoint).
 
         Args:
@@ -626,7 +667,7 @@ def register_tools(app):
             for entry in (steps_resp or {}).get("values") or []
         }
 
-        today = datetime.date.today().isoformat()
+        today = datetime.datetime.now(read_timezone()).date().isoformat()
         daily = []
         current = start
         while current <= end:
@@ -719,21 +760,24 @@ def register_tools(app):
         carry little caloric weight, unlike true lean tissue), which biases
         the fat-free-mass term; see assumptions.note.
 
-        Exclusions applied automatically, matching get_nutrition_summary_between_dates
-        and get_stats_range:
-        - Intake: days with no logged food (item_count 0) are excluded from
-          the mean, not counted as zero. Days with a low but nonzero
-          item_count remain included (excluding them requires judgment this
+        Exclusions applied automatically:
+        - Intake: the current (partial) day, future days, and days with no
+          logged food (item_count 0) are excluded from the mean, not counted
+          as zero. Days with a low but nonzero item_count remain included (excluding them requires judgment this
           tool doesn't make unilaterally) but are called out in
           low_item_count_dates so low-confidence days are visible rather than
           silently blended into the mean. A window with many such days (or
           many item_count-0 days) biases composition_derived_tdee downward --
           check days_excluded_unlogged and low_item_count_dates before
           comparing two windows against each other.
-        - Expenditure: days with no device data, and the current (partial)
-          day, are excluded from the mean.
+        - Expenditure: days with no device data, the current (partial) day,
+          and future days are excluded from the mean. days_excluded includes
+          days_excluded_future, which is also reported separately.
         - Body composition: only scale readings with both weight and body-fat
           percentage are used (skips weight-only manual entries).
+
+        The current date is determined by GARMIN_TZ if set, otherwise by the
+        server's local time zone.
 
         Needs at least 2 qualifying body-composition readings to derive a
         trend, and to pass the span/leverage gate above to derive a TDEE from
@@ -769,11 +813,12 @@ def register_tools(app):
         except Exception as e:
             return f"Error retrieving energy balance data: {str(e)}"
 
-        today = datetime.date.today().isoformat()
+        today_date = datetime.datetime.now(read_timezone()).date()
+        today = today_date.isoformat()
 
         logged_days = [
             (date_str, v["calories"]) for date_str, v in intake_by_date.items()
-            if v.get("item_count", 0) > 0 and v.get("calories") is not None
+            if date_str < today and v.get("item_count", 0) > 0 and v.get("calories") is not None
         ]
         intake_days_included = len(logged_days)
         mean_intake = (
@@ -781,12 +826,14 @@ def register_tools(app):
         )
         low_item_count_dates = sorted(
             date_str for date_str, v in intake_by_date.items()
-            if 0 < v.get("item_count", 0) < LOW_ITEM_COUNT_THRESHOLD
+            if date_str < today and 0 < v.get("item_count", 0) < LOW_ITEM_COUNT_THRESHOLD
         )
+        partial_intake_days = int(start <= today_date <= end)
+        future_days = max(0, (end - max(start, today_date + datetime.timedelta(days=1))).days + 1)
 
         expenditure_values = [
             v["totalCalories"] for date_str, v in expenditure_by_date.items()
-            if date_str != today and v.get("totalCalories") is not None
+            if date_str < today and v.get("totalCalories") is not None
         ]
         expenditure_days_included = len(expenditure_values)
         mean_expenditure = (
@@ -810,13 +857,16 @@ def register_tools(app):
             "intake": {
                 "mean_calories_per_day": round(mean_intake, 1) if mean_intake is not None else None,
                 "days_included": intake_days_included,
-                "days_excluded_unlogged": days_requested - intake_days_included,
+                "days_excluded_unlogged": days_requested - intake_days_included - partial_intake_days - future_days,
+                "days_excluded_partial": partial_intake_days,
+                "days_excluded_future": future_days,
                 "low_item_count_dates": low_item_count_dates,
             },
             "expenditure_garmin": {
                 "mean_total_calories_per_day": round(mean_expenditure, 1) if mean_expenditure is not None else None,
                 "days_included": expenditure_days_included,
                 "days_excluded": days_requested - expenditure_days_included,
+                "days_excluded_future": future_days,
             },
         }
 
@@ -1208,7 +1258,17 @@ def register_tools(app):
             # Calculate average from time-series if available
             hr_values = hr_data.get('heartRateValues', [])
             if hr_values:
-                valid_values = [v[1] for v in hr_values if v[1] and v[1] > 0]
+                valid_values = [
+                    sample[1]
+                    for sample in hr_values
+                    if (
+                        isinstance(sample, (list, tuple))
+                        and len(sample) > 1
+                        and isinstance(sample[1], (int, float))
+                        and not isinstance(sample[1], bool)
+                        and sample[1] > 0
+                    )
+                ]
                 if valid_values:
                     summary["avg_heart_rate_bpm"] = round(sum(valid_values) / len(valid_values), 1)
                     summary["data_points_count"] = len(valid_values)
@@ -1534,6 +1594,59 @@ def register_tools(app):
             return f"Error retrieving lifestyle logging data: {str(e)}"
 
     @app.tool()
+    async def get_lifestyle_logging_range(
+        start_date: str, end_date: str, include_no: bool = False
+    ) -> str:
+        """Get compact lifestyle logging entries for a date range
+
+        Garmin Connect has no range endpoint for this, so one request per day
+        is made internally; at most 90 days per call. A failed request stops
+        the range and returns an error identifying the failed date.
+        Each day lists only the behaviours marked YES (with drink amounts for
+        quantity behaviours such as caffeine and alcohol). Days the user has
+        not filled in are listed under ``not_logged`` instead.
+
+        Args:
+            start_date: First date in YYYY-MM-DD format
+            end_date: Last date in YYYY-MM-DD format (inclusive)
+            include_no: Also list behaviours explicitly marked NO per day
+        """
+        try:
+            start = datetime.date.fromisoformat(start_date)
+            end = datetime.date.fromisoformat(end_date)
+        except (TypeError, ValueError):
+            return "Error: start_date and end_date must be dates in YYYY-MM-DD format"
+        if end < start:
+            return "Error: end_date must not be before start_date"
+        span = (end - start).days + 1
+        if span > _LIFESTYLE_MAX_DAYS:
+            return f"Error: range is {span} days, at most {_LIFESTYLE_MAX_DAYS} days per request"
+
+        days: List[Dict[str, Any]] = []
+        not_logged: List[str] = []
+        for offset in range(span):
+            date = (start + datetime.timedelta(days=offset)).isoformat()
+            try:
+                data = garmin_client.get_lifestyle_logging_data(date)
+                day = _compact_lifestyle_day(data, include_no)
+            except Exception as e:
+                return f"Error retrieving lifestyle logging data for {date}: {str(e)}"
+            if day is None:
+                not_logged.append(date)
+            else:
+                days.append({"date": date, **day})
+        return json.dumps(
+            {
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "days": days,
+                "not_logged": not_logged,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    @app.tool()
     async def get_weekly_steps(end_date: str, weeks: int = 4) -> str:
         """Get weekly step data aggregates
 
@@ -1717,15 +1830,16 @@ def register_tools(app):
         timestamp when available), not a live countdown. remaining_hours_at_snapshot
         retains the same value explicitly. For today only, when snapshots are
         absent, the tool estimates remaining recovery by decaying recent activity
-        assignments and reports the estimate's as_of time. Today uses the server's
-        local date. Request failures are reported as errors, or source_errors when
-        another source supplies usable data.
+        assignments and reports the estimate's as_of time. Today uses GARMIN_TZ
+        if set, otherwise the server's local date. Request failures are reported
+        as errors, or source_errors when another source supplies usable data.
 
         Args:
             date: Date in YYYY-MM-DD format. Defaults to today.
         """
         try:
-            date = (date or "").strip() or datetime.date.today().isoformat()
+            today = datetime.datetime.now(read_timezone()).date()
+            date = (date or "").strip() or today.isoformat()
             datetime.datetime.strptime(date, "%Y-%m-%d")
         except ValueError:
             return f"Invalid date {date!r}. Use YYYY-MM-DD."

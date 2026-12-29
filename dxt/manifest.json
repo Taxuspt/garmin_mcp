@@ -80,6 +80,10 @@
       "description": "Add hydration data"
     },
     {
+      "name": "add_jet_lag_trip",
+      "description": "Add a trip to Garmin's Jet Lag Adviser."
+    },
+    {
       "name": "add_weigh_in",
       "description": "Add a new weight measurement"
     },
@@ -88,8 +92,20 @@
       "description": "Add a new weight measurement with specific timestamps"
     },
     {
+      "name": "copy_workout",
+      "description": "Copy a workout in the library under a new name"
+    },
+    {
       "name": "count_activities",
       "description": "Get total count of activities in the user's Garmin account"
+    },
+    {
+      "name": "create_calendar_event",
+      "description": "Add a race or other event to the Garmin Connect calendar"
+    },
+    {
+      "name": "create_calendar_note",
+      "description": "Add a note to a day on the Garmin Connect calendar"
     },
     {
       "name": "create_custom_food",
@@ -112,6 +128,10 @@
       "description": "Create a strength workout and upload it to Garmin Connect."
     },
     {
+      "name": "create_swim_workout",
+      "description": "Create a pool workout using typed SwimmingWorkout validation."
+    },
+    {
       "name": "create_walk_run_workout",
       "description": "Create a walk/run interval workout and upload it to Garmin Connect."
     },
@@ -124,6 +144,14 @@
       "description": "Permanently delete an activity from Garmin Connect."
     },
     {
+      "name": "delete_calendar_event",
+      "description": "Delete a race or other event from the Garmin Connect calendar"
+    },
+    {
+      "name": "delete_calendar_note",
+      "description": "Delete a note from the Garmin Connect calendar"
+    },
+    {
       "name": "delete_course",
       "description": "Delete a course from Garmin Connect."
     },
@@ -134,6 +162,14 @@
     {
       "name": "delete_food_log",
       "description": "Delete a food log entry"
+    },
+    {
+      "name": "delete_jet_lag_trip",
+      "description": "Delete a trip from Garmin's Jet Lag Adviser."
+    },
+    {
+      "name": "delete_training_plan",
+      "description": "Remove a scheduled training plan and its workouts from the calendar"
     },
     {
       "name": "delete_weigh_ins",
@@ -204,6 +240,10 @@
       "description": "Get power distribution across training zones for an activity."
     },
     {
+      "name": "get_activity_resampled_stream",
+      "description": "Read time-weighted 5s/30s/60s bins from one original FIT activity."
+    },
+    {
       "name": "get_activity_split_summaries",
       "description": "Get split summaries for an activity"
     },
@@ -264,6 +304,10 @@
       "description": "Get races and events on the Garmin Connect calendar between two dates"
     },
     {
+      "name": "get_calendar_notes",
+      "description": "Get the notes on the Garmin Connect calendar between two dates"
+    },
+    {
       "name": "get_course_details",
       "description": "Get full details of a Garmin Connect course by ID."
     },
@@ -314,6 +358,14 @@
     {
       "name": "get_earned_badges",
       "description": "Get earned badges for user"
+    },
+    {
+      "name": "get_ecg_recording",
+      "description": "Get one ECG App recording: result, recording parameters, optional waveform"
+    },
+    {
+      "name": "get_ecg_recordings",
+      "description": "List ECG App recordings (rhythm result, average HR) in a date range"
     },
     {
       "name": "get_endurance_score",
@@ -380,12 +432,24 @@
       "description": "Get in-progress virtual challenges/expeditions"
     },
     {
+      "name": "get_jet_lag_status",
+      "description": "Get jet lag severity and the day's light, sleep and activity guidance."
+    },
+    {
+      "name": "get_jet_lag_trips",
+      "description": "Get the trips and flights in Garmin's Jet Lag Adviser."
+    },
+    {
       "name": "get_lactate_threshold",
       "description": "Get lactate threshold data"
     },
     {
       "name": "get_lifestyle_logging_data",
       "description": "Get lifestyle logging data for a specific date"
+    },
+    {
+      "name": "get_lifestyle_logging_range",
+      "description": "Get compact lifestyle logging entries for a date range"
     },
     {
       "name": "get_menstrual_calendar_data",
@@ -426,6 +490,10 @@
     {
       "name": "get_power_duration_curve",
       "description": "Get season-best Power Duration Curve across recent activities."
+    },
+    {
+      "name": "get_power_zones",
+      "description": "Get the user's saved power training zones and FTP per sport."
     },
     {
       "name": "get_pregnancy_summary",
@@ -532,6 +600,10 @@
       "description": "Compatibility alias for get_garmin_coach_workouts"
     },
     {
+      "name": "get_training_plans",
+      "description": "Get the training plans the user has scheduled, with their dates"
+    },
+    {
       "name": "get_training_readiness",
       "description": "Get training readiness data with curated metrics"
     },
@@ -592,6 +664,10 @@
       "description": "Quick-add a food entry with macro values to the nutrition log"
     },
     {
+      "name": "preview_cycling_workout",
+      "description": "Build cycling workout JSON without contacting Garmin or writing anything."
+    },
+    {
       "name": "push_workout_to_device",
       "description": "Send a workout from the workout library to a Garmin device"
     },
@@ -608,6 +684,10 @@
       "description": "Move a scheduled workout to another date on the Garmin Connect calendar"
     },
     {
+      "name": "schedule_training_plan",
+      "description": "Put a ready-made training plan on the calendar"
+    },
+    {
       "name": "schedule_week",
       "description": "Schedule a list of workouts for the week in a single call."
     },
@@ -622,6 +702,10 @@
     {
       "name": "search_foods",
       "description": "Search Garmin's general food catalog (FatSecret + Garmin custom foods)"
+    },
+    {
+      "name": "search_training_plans",
+      "description": "Find Garmin's ready-made running plans for schedule_training_plan"
     },
     {
       "name": "set_activity_description",
@@ -652,6 +736,10 @@
       "description": "Set blood pressure values"
     },
     {
+      "name": "set_course_privacy",
+      "description": "Set a Garmin Connect course's visibility (public or private)."
+    },
+    {
       "name": "set_fit_download_dir",
       "description": "Set and persist the default directory for downloaded activity files."
     },
@@ -672,6 +760,10 @@
       "description": "Set the active length count and derived distance of a pool swim."
     },
     {
+      "name": "set_power_zones",
+      "description": "Set the FTP and/or power-zone floors for one sport."
+    },
+    {
       "name": "unschedule_workout",
       "description": "Remove a scheduled workout from the Garmin Connect calendar"
     },
@@ -680,8 +772,24 @@
       "description": "Remove multiple scheduled workouts from the Garmin Connect calendar"
     },
     {
+      "name": "update_calendar_event",
+      "description": "Change a race or other event on the Garmin Connect calendar"
+    },
+    {
+      "name": "update_calendar_note",
+      "description": "Change or move a note on the Garmin Connect calendar"
+    },
+    {
       "name": "update_custom_food",
       "description": "Update an existing custom food in the user's Garmin nutrition library"
+    },
+    {
+      "name": "update_jet_lag_trip",
+      "description": "Replace the flights of a trip in Garmin's Jet Lag Adviser."
+    },
+    {
+      "name": "update_workout",
+      "description": "Replace a workout in the library, keeping its ID and calendar dates"
     },
     {
       "name": "upload_course",
@@ -698,6 +806,10 @@
     {
       "name": "upsert_and_log",
       "description": "Find-or-create a custom food then log it in one step"
+    },
+    {
+      "name": "validate_workout_structure",
+      "description": "Lint a stored workout without modifying it. Returns JSON issues and step totals."
     }
   ],
   "compatibility": {
@@ -708,7 +820,7 @@
       "linux"
     ],
     "runtimes": {
-      "python": ">=3.10"
+      "python": ">=3.12"
     }
   }
 }

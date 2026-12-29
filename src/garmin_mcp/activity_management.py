@@ -6,6 +6,7 @@ import datetime
 import sys
 from typing import Any, Dict, List, Optional, Union
 
+from garmin_mcp.ids import numeric_id
 from garmin_mcp.write_errors import WriteTracker
 
 # FIT stores lap distance as uint32 centimetres. A device that writes a small
@@ -528,7 +529,7 @@ def register_tools(app):
             activity_name: New activity name. Max 200 characters; Garmin rejects longer.
         """
         try:
-            activity_id = int(activity_id)
+            activity_id = numeric_id(activity_id, "activity_id")
             activity_name = activity_name.strip()
             if not activity_name:
                 return "Activity name cannot be empty"
@@ -561,7 +562,7 @@ def register_tools(app):
                 'treadmill_running', 'cycling', 'lap_swimming')
         """
         try:
-            activity_id = int(activity_id)
+            activity_id = numeric_id(activity_id, "activity_id")
             type_key = type_key.strip()
 
             types = garmin_client.get_activity_types() or []
@@ -609,7 +610,7 @@ def register_tools(app):
                 Emoji and other non-BMP characters count as two.
         """
         try:
-            activity_id = int(activity_id)
+            activity_id = numeric_id(activity_id, "activity_id")
             _put_activity_update(activity_id, {"description": description})
 
             return json.dumps(
@@ -639,7 +640,7 @@ def register_tools(app):
             event_type: Target event type key (e.g. 'race', 'training')
         """
         try:
-            activity_id = int(activity_id)
+            activity_id = numeric_id(activity_id, "activity_id")
             event_type = event_type.strip()
 
             event_types = (
@@ -690,7 +691,7 @@ def register_tools(app):
             rpe: Perceived effort from 0 to 10 (0 clears the rating)
         """
         try:
-            activity_id = int(activity_id)
+            activity_id = numeric_id(activity_id, "activity_id")
             rpe = float(rpe)
             if not 0 <= rpe <= 10:
                 return "rpe must be between 0 and 10"
@@ -728,7 +729,7 @@ def register_tools(app):
             feel: One of 0, 25, 50, 75, 100
         """
         try:
-            activity_id = int(activity_id)
+            activity_id = numeric_id(activity_id, "activity_id")
             feel = int(feel)
             if feel not in (0, 25, 50, 75, 100):
                 return "feel must be one of 0, 25, 50, 75, 100"
@@ -776,7 +777,7 @@ def register_tools(app):
             "set_pool_swim_length_count", "Error updating pool swim length count"
         )
         try:
-            activity_id = int(activity_id)
+            activity_id = numeric_id(activity_id, "activity_id")
             active_lengths = int(active_lengths)
             if active_lengths <= 0:
                 return "active_lengths must be a positive whole number"
@@ -1165,7 +1166,7 @@ def register_tools(app):
                 replacing only exercise, reps and weight (default False)
         """
         try:
-            activity_id = int(activity_id)
+            activity_id = numeric_id(activity_id, "activity_id")
             if not sets:
                 return "sets cannot be empty"
             exercise_sets = _build_exercise_sets(sets)
@@ -1248,6 +1249,8 @@ def register_tools(app):
             limit: Maximum number of activities to return (default 20, max 100)
         """
         try:
+            if start < 0:
+                return "Error retrieving activities: start must be non-negative"
             # Cap limit at 100 for safety and performance
             limit = min(max(1, limit), 100)
 
@@ -1378,9 +1381,9 @@ def register_tools(app):
             confirm: Must be true to actually delete. Default false returns a preview.
         """
         try:
-            activity_id = int(activity_id)
+            activity_id = numeric_id(activity_id, "activity_id")
         except (TypeError, ValueError):
-            return f"Invalid activity ID: {activity_id}"
+            return "Invalid activity ID: expected digits"
 
         try:
             preview = _activity_preview(garmin_client, activity_id)
