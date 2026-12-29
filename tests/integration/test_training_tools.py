@@ -2829,3 +2829,109 @@ async def test_set_power_zones_scale_floors_out_of_range(app_with_training, mock
     assert "Invalid power-zone settings" in text
     assert "exceed 3000 W" in text
     mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_scale_floors_rejects_flat_saved_floors(
+    app_with_training, mock_garmin_client
+):
+    # An unset profile (all-zero floors) must be rejected: bumping would
+    # fabricate 0, 1, 2, ... watts instead of scaling anything meaningful.
+    flat = {**POWER_ZONES[0], **{f"zone{zone}Floor": 0 for zone in range(1, 8)}}
+    mock_garmin_client.get_power_zones.return_value = [flat, POWER_ZONES[1]]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {
+            "sport": "cycling",
+            "functional_threshold_power": 275,
+            "scale_floors": True,
+            "confirm": True,
+        },
+    )
+
+    text = _text(result)
+    assert "Invalid power-zone settings" in text
+    assert "not strictly increasing" in text
+    assert "pass zone_floors explicitly" in text
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_scale_floors_rejects_decreasing_saved_floors(
+    app_with_training, mock_garmin_client
+):
+    # zone5 below zone4: scaling preserves the inversion, so reject instead
+    # of writing fabricated floors.
+    decreasing = {**POWER_ZONES[0], "zone5Floor": 200}
+    mock_garmin_client.get_power_zones.return_value = [decreasing, POWER_ZONES[1]]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {
+            "sport": "cycling",
+            "functional_threshold_power": 275,
+            "scale_floors": True,
+            "confirm": True,
+        },
+    )
+
+    text = _text(result)
+    assert "Invalid power-zone settings" in text
+    assert "not strictly increasing" in text
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_scale_floors_rejects_flat_pair_mid_list(
+    app_with_training, mock_garmin_client
+):
+    # Two equal floors deeper in the list: the check must scan every pair,
+    # not just the first one.
+    flat_pair = {**POWER_ZONES[0], "zone4Floor": 188}
+    mock_garmin_client.get_power_zones.return_value = [flat_pair, POWER_ZONES[1]]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {
+            "sport": "cycling",
+            "functional_threshold_power": 275,
+            "scale_floors": True,
+            "confirm": True,
+        },
+    )
+
+    text = _text(result)
+    assert "Invalid power-zone settings" in text
+    assert "not strictly increasing" in text
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_scale_floors_single_zone_profile_scales(
+    app_with_training, mock_garmin_client
+):
+    # A one-floor profile has no neighbouring pair to compare: scaling the
+    # single floor must still work.
+    single = {
+        k: v
+        for k, v in POWER_ZONES[0].items()
+        if k == "zone1Floor" or not k.startswith("zone")
+    }
+    single["zone1Floor"] = 100
+    mock_garmin_client.get_power_zones.return_value = [single, POWER_ZONES[1]]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {
+            "sport": "cycling",
+            "functional_threshold_power": 200,
+            "scale_floors": True,
+        },
+    )
+
+    data = json.loads(_text(result))
+    assert data["status"] == "needs_confirmation"
+    # 200/250 = 0.8 applied to the single saved floor [100]
+    assert data["after"]["zone_floors"] == [80]
+    mock_garmin_client.update_power_zones.assert_not_called()
