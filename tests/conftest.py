@@ -7,6 +7,12 @@ from datetime import datetime, timedelta
 from mcp.server.fastmcp import FastMCP
 
 
+@pytest.fixture(autouse=True)
+def no_garmin_tz(monkeypatch):
+    """Keep a GARMIN_TZ set on the developer's machine out of the tests."""
+    monkeypatch.delenv("GARMIN_TZ", raising=False)
+
+
 @pytest.fixture
 def mock_garmin_client():
     """Create a mock Garmin client with common methods stubbed"""

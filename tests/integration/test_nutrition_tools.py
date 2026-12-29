@@ -88,11 +88,24 @@ async def test_get_nutrition_summary_between_dates(app_with_nutrition, mock_garm
     actually returns: a logged day carries dailyNutritionContent and
     non-empty loggedFoods; a fully unlogged day has no dailyNutritionContent
     key at all (not null -- absent) and every meal's loggedFoods is [].
+    Every day, logged or not, carries dailyNutritionGoals (base and
+    activity-adjusted); values here are from the live account on
+    2026-10-13 (unlogged) and 2026-11-06 (logged).
     """
     mock_garmin_client.connectapi.return_value = {
         "dailyNutritionSummaries": [
             {
                 "mealDate": "2024-01-14",
+                "dailyNutritionGoals": {
+                    "calories": 2675,
+                    "adjustedCalories": 3081,
+                    "carbs": 268.0,
+                    "adjustedCarbs": 309.0,
+                    "fat": 101.0,
+                    "adjustedFat": 116.0,
+                    "protein": 174.0,
+                    "adjustedProtein": 200.0,
+                },
                 "mealDetails": [
                     {"mealName": "BREAKFAST", "loggedFoods": []},
                     {"mealName": "LUNCH", "loggedFoods": []},
@@ -100,6 +113,16 @@ async def test_get_nutrition_summary_between_dates(app_with_nutrition, mock_garm
             },
             {
                 "mealDate": "2024-01-15",
+                "dailyNutritionGoals": {
+                    "calories": 2675,
+                    "adjustedCalories": 3131,
+                    "carbs": 268.0,
+                    "adjustedCarbs": 314.0,
+                    "fat": 101.0,
+                    "adjustedFat": 118.0,
+                    "protein": 174.0,
+                    "adjustedProtein": 204.0,
+                },
                 "dailyNutritionContent": {
                     "calories": 1499,
                     "carbs": 107.0,
@@ -141,6 +164,38 @@ async def test_get_nutrition_summary_between_dates(app_with_nutrition, mock_garm
     assert logged["carbs"] == 107.0
     assert logged["protein"] == 142.0
     assert logged["fat"] == 63.0
+
+    # Goals survive on the unlogged day: they're the target, not intake.
+    assert unlogged["goals"]["calories"] == 2675
+    assert unlogged["goals"]["adjusted_calories"] == 3081
+    assert logged["goals"] == {
+        "calories": 2675,
+        "adjusted_calories": 3131,
+        "carbs": 268.0,
+        "adjusted_carbs": 314.0,
+        "protein": 174.0,
+        "adjusted_protein": 204.0,
+        "fat": 101.0,
+        "adjusted_fat": 118.0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_nutrition_summary_between_dates_without_goals(
+    app_with_nutrition, mock_garmin_client
+):
+    """A day with no dailyNutritionGoals key gets no goals key, not zeros."""
+    mock_garmin_client.connectapi.return_value = {
+        "dailyNutritionSummaries": [
+            {"mealDate": "2024-01-14", "mealDetails": []},
+        ]
+    }
+    result = await app_with_nutrition.call_tool(
+        "get_nutrition_summary_between_dates",
+        {"start_date": "2024-01-14", "end_date": "2024-01-14"},
+    )
+    (day,) = json.loads(result[0][0].text)["days"]
+    assert "goals" not in day
 
 
 @pytest.mark.asyncio
@@ -1685,6 +1740,7 @@ async def test_set_nutrition_daily_settings_updates_all_fields(app_with_nutritio
         "status": "updated", "date": "2024-01-15", "calorie_goal": 1850,
         "carbs_grams": 205, "fat_grams": 60, "protein_grams": 140,
         "weight_goal_target_date": None,
+        "auto_calorie_adjustment": None,
     }
     expected = deepcopy(_CURRENT_SETTINGS)
     expected.update(calorieGoal=1800, macroGoals={"carbs": 200, "fat": 60, "protein": 140})
@@ -1692,6 +1748,44 @@ async def test_set_nutrition_daily_settings_updates_all_fields(app_with_nutritio
         "connectapi", "/nutrition-service/settings/2024-01-15", json=expected, api=True
     )
     assert original == _CURRENT_SETTINGS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [True, False])
+async def test_set_nutrition_daily_settings_sets_auto_calorie_adjustment(
+    app_with_nutrition, mock_garmin_client, value
+):
+    """auto_calorie_adjustment writes autoCalorieAdjustment and nothing else."""
+    original = deepcopy(_CURRENT_SETTINGS)
+    original["autoCalorieAdjustment"] = not value
+    mock_garmin_client.connectapi.return_value = original
+    mock_garmin_client.client.put.return_value = dict(deepcopy(original), autoCalorieAdjustment=value)
+    result = await app_with_nutrition.call_tool(
+        "set_nutrition_daily_settings", {"date": "2024-01-15", "auto_calorie_adjustment": value}
+    )
+    payload = json.loads(result[0][0].text)
+    assert payload["status"] == "updated"
+    assert payload["auto_calorie_adjustment"] is value
+    expected = deepcopy(_CURRENT_SETTINGS)
+    expected["autoCalorieAdjustment"] = value
+    mock_garmin_client.client.put.assert_called_once_with(
+        "connectapi", "/nutrition-service/settings/2024-01-15", json=expected, api=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_set_nutrition_daily_settings_leaves_auto_calorie_adjustment_when_omitted(
+    app_with_nutrition, mock_garmin_client
+):
+    """Without the argument the stored autoCalorieAdjustment is sent back unchanged."""
+    original = deepcopy(_CURRENT_SETTINGS)
+    original["autoCalorieAdjustment"] = True
+    mock_garmin_client.connectapi.return_value = original
+    mock_garmin_client.client.put.return_value = deepcopy(original)
+    await app_with_nutrition.call_tool(
+        "set_nutrition_daily_settings", {"date": "2024-01-15", "calorie_goal": 1900}
+    )
+    assert mock_garmin_client.client.put.call_args.kwargs["json"]["autoCalorieAdjustment"] is True
 
 
 @pytest.mark.asyncio
