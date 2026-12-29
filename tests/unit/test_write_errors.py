@@ -11,6 +11,7 @@ Exception shapes mirror what garminconnect 0.3.x / requests raised live:
 
 import json
 import logging
+import struct
 
 import pytest
 import requests
@@ -131,6 +132,19 @@ class TestClassification:
         result = _error(exc, sent=True)
         assert result["stage"] == "response_parse"
         assert result["write_committed"] is True
+
+    @pytest.mark.parametrize("exc", [
+        ValueError("systolic must be an int in [70, 260]"),
+        OverflowError("date value out of range"),
+        struct.error("'H' format requires 0 <= number <= 65535"),
+    ], ids=["argument-check", "date-conversion", "fit-encoding"])
+    def test_library_failure_before_the_request_never_committed(self, exc):
+        """garminconnect checks and encodes its arguments before it sends them."""
+        assert _error(exc, sent=True)["write_committed"] is False
+
+    def test_plain_json_error_after_send_is_not_an_argument_check(self):
+        result = _error(json.JSONDecodeError("Expecting value", "", 0), sent=True)
+        assert result["write_committed"] == "unknown"
 
     def test_failure_after_commit_is_committed(self):
         result = _error(TypeError("not JSON serializable"), sent=True, committed=True)
