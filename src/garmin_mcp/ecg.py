@@ -17,6 +17,7 @@ garmin_client = None
 
 _ECG_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 _WINDOW_DAYS = 92
+_MAX_DAYS = 1096  # three years, at most 12 requests
 _MAX_LIMIT = 200
 _NOT_FOUND_MESSAGE = (
     "Garmin ECG service returned 404: the recording does not exist, or the "
@@ -72,6 +73,8 @@ def register_tools(app):
         get_ecg_recording for the waveform. The classification is the
         device's own result, not a medical diagnosis.
 
+        Maximum range: 1096 days (three years) per call.
+
         Args:
             start_date: First day in YYYY-MM-DD format
             end_date: Last day in YYYY-MM-DD format (default: today)
@@ -91,6 +94,9 @@ def register_tools(app):
             by_id: Dict[str, Dict[str, Any]] = {}
             window_start = datetime.date.fromisoformat(start)
             last_day = datetime.date.fromisoformat(end)
+            span = (last_day - window_start).days + 1
+            if span > _MAX_DAYS:
+                return f"Error: range is {span} days, at most {_MAX_DAYS} days per request"
             while window_start <= last_day:
                 window_end = min(window_start + datetime.timedelta(days=_WINDOW_DAYS - 1), last_day)
                 data = garmin_client.get_ecg_daily(
