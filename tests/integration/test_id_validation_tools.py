@@ -143,6 +143,7 @@ NOT_ADDRESSES = {
     ("upload_course", "activity_type"),
     ("upload_course", "course_name"),
     ("upload_course", "description"),
+    ("upload_course", "gpx_base64"),
     ("upload_course", "gpx_path"),
     ("upsert_and_log", "brand_name"),
     ("upsert_and_log", "food_name"),

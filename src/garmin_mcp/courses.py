@@ -5,6 +5,8 @@ Adds support for uploading GPX files as Garmin Connect Courses, listing courses,
 getting detailed course waypoints/metadata, downloading course GPX files, and deleting courses.
 """
 
+import base64
+import binascii
 import datetime
 from decimal import Decimal
 import io
@@ -41,6 +43,9 @@ def _first_present(data: Dict[str, Any], primary: str, fallback: str) -> Any:
 
 _EARTH_RADIUS_M = 6371000.0
 
+# Upper bound for an inline (base64) GPX upload.
+_MAX_GPX_BYTES = 10 * 1024 * 1024
+
 
 def _haversine(p1: Dict[str, float], p2: Dict[str, float]) -> float:
     lat1, lon1 = math.radians(p1["latitude"]), math.radians(p1["longitude"])
@@ -60,16 +65,21 @@ def _initial_bearing(p1: Dict[str, float], p2: Dict[str, float]) -> float:
     return (initial_bearing + 360) % 360
 
 
-# Garmin Connect activity typeIds (see get_activity_types).
+# Garmin Connect activity typeIds (see get_activity_types) for the course
+# types the Course Creator offers.  Courses have no walking or generic cycling
+# type: the apps show those as "Other", so walking is saved as hiking and
+# cycling as road_biking, the Creator's choices for them.
 _ACTIVITY_TYPE_IDS = {
     "running": 1,
-    "cycling": 2,
+    "cycling": 10,  # road_biking
     "hiking": 3,
-    "walking": 9,
+    "walking": 3,  # hiking
     "trail_running": 6,
+    "obstacle_run": 154,
     "mountain_biking": 5,
     "road_biking": 10,
     "gravel_cycling": 143,
+    "other": 4,
 }
 
 
@@ -383,32 +393,54 @@ def register_tools(app):
 
     @app.tool()
     async def upload_course(
-        gpx_path: str,
+        gpx_path: Optional[str] = None,
         course_name: Optional[str] = None,
         activity_type: str = "running",
         description: Optional[str] = None,
+        gpx_base64: Optional[str] = None,
     ) -> str:
         """Upload a GPX file as a Garmin Connect Course.
 
         The course can then be loaded onto the watch (sync or "Send to Device")
         and used as a navigation course or to build a PacePro strategy.
 
+        Pass exactly one of gpx_path or gpx_base64.
+
         Args:
             gpx_path: Absolute path to the .gpx file on disk.
             course_name: Override the course name. Defaults to the name parsed
                 from the GPX file. Max 128 characters; Garmin rejects longer.
-            activity_type: One of running, cycling, hiking, walking, trail_running,
-                mountain_biking, road_biking, gravel_cycling. Defaults to running.
+            activity_type: One of running, trail_running, obstacle_run, hiking,
+                road_biking, gravel_cycling, mountain_biking or other, the
+                Course Creator's types. walking is saved as hiking and cycling
+                as road_biking, since courses have neither. Defaults to running.
             description: Optional description shown on the course detail page.
                 Max 512 characters; Garmin rejects longer.
+            gpx_base64: The GPX file's contents, base64-encoded, for clients
+                that cannot place a file on the server's disk.
         """
         try:
-            _p = pathlib.Path(gpx_path)
-            if _p.suffix.lower() != ".gpx":
-                return f"Error: only .gpx files are allowed, got: {_p.suffix or '(no extension)'}"
-            gpx_path = str(_p.resolve())
-            if not os.path.isfile(gpx_path):
-                return f"Error: GPX file not found: {gpx_path}"
+            if (gpx_path is None) == (gpx_base64 is None):
+                return "Error: pass exactly one of gpx_path or gpx_base64."
+
+            if gpx_base64 is not None:
+                try:
+                    gpx_bytes = base64.b64decode(gpx_base64, validate=True)
+                except (binascii.Error, ValueError):
+                    return "Error: gpx_base64 is not valid base64."
+                if len(gpx_bytes) > _MAX_GPX_BYTES:
+                    return f"Error: GPX is over {_MAX_GPX_BYTES // (1024 * 1024)} MB."
+                if b"<gpx" not in gpx_bytes[:4096]:
+                    return "Error: gpx_base64 does not decode to a GPX document."
+                file_name = "course.gpx"
+            else:
+                _p = pathlib.Path(gpx_path)
+                if _p.suffix.lower() != ".gpx":
+                    return f"Error: only .gpx files are allowed, got: {_p.suffix or '(no extension)'}"
+                gpx_path = str(_p.resolve())
+                if not os.path.isfile(gpx_path):
+                    return f"Error: GPX file not found: {gpx_path}"
+                file_name = os.path.basename(gpx_path)
 
             activity_type_id = _ACTIVITY_TYPE_IDS.get(activity_type.lower())
             if activity_type_id is None:
@@ -417,8 +449,9 @@ def register_tools(app):
                     f"Supported: {', '.join(sorted(_ACTIVITY_TYPE_IDS))}."
                 )
 
-            with open(gpx_path, "rb") as f:
-                gpx_bytes = f.read()
+            if gpx_path is not None:
+                with open(gpx_path, "rb") as f:
+                    gpx_bytes = f.read()
 
             # Step 1: parse the GPX server-side
             parsed = garmin_client.client.post(
@@ -426,7 +459,7 @@ def register_tools(app):
                 "/course-service/course/import",
                 files={
                     "file": (
-                        os.path.basename(gpx_path),
+                        file_name,
                         io.BytesIO(gpx_bytes),
                         "application/gpx+xml",
                     )
@@ -437,7 +470,7 @@ def register_tools(app):
             effective_name = (
                 course_name
                 or parsed.get("courseName")
-                or os.path.splitext(os.path.basename(gpx_path))[0]
+                or os.path.splitext(file_name)[0]
             )
 
             # Step 2: build the create payload and save

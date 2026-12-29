@@ -2569,6 +2569,55 @@ def test_grade_analysis_averages_handle_missing_zero_and_pauses():
     }
 
 
+def _power_records(seconds, watts):
+    return [
+        _make_mock_fit_message("record", {
+            "timestamp": _RIDE_START + datetime.timedelta(seconds=t), "power": watts,
+        })
+        for t in seconds
+    ]
+
+
+def _timer_stop(second):
+    at = None if second is None else _RIDE_START + datetime.timedelta(seconds=second)
+    return _make_mock_fit_message("event", {
+        "event": "timer", "event_type": "stop_all", "timestamp": at,
+    })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("messages, lap_s", [
+    pytest.param(_power_records(range(30), 200) + _power_records(range(30, 60, 5), 300),
+                 60.0, id="uneven recording"),
+    pytest.param(_power_records(range(60), 200) + _power_records(range(360, 420), 300),
+                 420.0, id="long gap"),
+    # Some files have every event after the records.
+    pytest.param(_power_records(range(10), 200) + _power_records([*range(18, 27), 35], 300)
+                 + [_timer_stop(9), _timer_stop(27), _timer_stop(36)], 60.0, id="short timer pauses"),
+    pytest.param(_power_records([0], 200) + _power_records([5], 300) + [_timer_stop(None)],
+                 10.0, id="timer stop without a time"),
+    pytest.param(_power_records(range(10), 200) + _power_records(range(10, 16), None)
+                 + _power_records(range(16, 26), 300), 26.0, id="records without power"),
+    pytest.param(_power_records(range(10), 200)
+                 + [m for t in (10, 15, 18, 19) for w in (300, None) for m in _power_records([t], w)],
+                 20.0, id="power split from other fields"),
+    pytest.param(_power_records(range(20), 200) + _power_records([*range(20, 40), 47, 55], 300),
+                 40.0, id="last record held past the lap"),
+    pytest.param(_power_records([0, 1], 200) + _power_records([2, 3], 300),
+                 3.25, id="lap ends within a second"),
+])
+async def test_fit_lap_power_from_records_is_time_weighted(
+    app_with_activity_analysis, mock_garmin_client, messages, lap_s
+):
+    """200 W and 300 W weigh the same in every lap, however it was recorded."""
+    lap = _make_mock_fit_message("lap", {"start_time": _RIDE_START, "total_elapsed_time": lap_s})
+
+    data = await _call_fit_data(app_with_activity_analysis, mock_garmin_client, [*messages, lap])
+
+    assert data["laps"][0]["avg_power_w"] == 250
+    assert data["laps"][0]["max_power_w"] == 300
+
+
 @pytest.mark.asyncio
 async def test_power_duration_curve_tool_uses_record_timestamps(
     app_with_activity_analysis, mock_garmin_client
