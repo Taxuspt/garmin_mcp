@@ -122,9 +122,15 @@ One use case is fixing an incorrect watch-detected lap count: a 1,025 m activity
 lengths in a 25 m pool becomes 1,000 m when the count is set to 40 lengths.
 
 The first call returns a preview and does not write. Repeat it with `confirm: true` after
-checking the current count, target count, pool length, and target distance. The tool
+checking the current count, target count, pool length, target distance, and the current
+and new average pace (per 100 m, or per 100 yd in a yard pool). `garmin_stored_pace` comes
+from Garmin's own average speed, which the tool does not write. The tool
 updates Garmin Connect's activity summary through its private web API; the originally
 uploaded FIT file and its individual length records remain unchanged.
+
+After writing, the tool reads the activity back and reports `success: true` only if the
+saved count and distance match the request. Otherwise it returns `success: false` and
+`verified: false`, with the saved values or the read-back error.
 
 ```json
 {
@@ -204,7 +210,7 @@ stops the server at startup with the list of known profiles.
 |---|---:|---|
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 61 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends, jet lag |
-| `activities` | 43 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
+| `activities` | 44 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
 | `workouts` | 42 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
 | `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |

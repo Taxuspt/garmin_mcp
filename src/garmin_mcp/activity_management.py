@@ -130,8 +130,85 @@ def _positive_number(value: Any) -> Optional[float]:
     return number
 
 
-def _pool_swim_state(activity_id: int) -> Dict[str, Any]:
-    """Read the fields needed to safely change a pool swim's length count."""
+# Slack for float storage and centimetre rounding, far below one pool length.
+_SWIM_DISTANCE_TOLERANCE_M = 0.05
+
+
+def _swim_pace(distance_m: Any, seconds: Any, unit_key: Any) -> Optional[str]:
+    """Format pace as m:ss per 100 m, or per 100 yd for a yard pool."""
+    distance_m = _positive_number(distance_m)
+    seconds = _positive_number(seconds)
+    if distance_m is None or seconds is None:
+        return None
+    yards = str(unit_key or "").lower().startswith("yard")
+    pace = round(seconds / distance_m * (91.44 if yards else 100))
+    return f"{pace // 60}:{pace % 60:02d} /100{'yd' if yards else 'm'}"
+
+
+def _pool_swim_paces(
+    summary: Dict[str, Any], old_distance: float, new_distance: float
+) -> Dict[str, str]:
+    """Average paces before and after a distance change; swim time is unchanged.
+
+    Total pace includes rest at the wall and moving pace does not. Garmin's
+    stored average speed is reported separately because this tool does not
+    write it, so it may or may not follow the new distance.
+    """
+    unit = (summary.get("unitOfPoolLength") or {}).get("unitKey")
+    total, moving = summary.get("duration"), summary.get("movingDuration")
+    paces = {
+        "current_total_pace": _swim_pace(old_distance, total, unit),
+        "new_total_pace": _swim_pace(new_distance, total, unit),
+        "current_moving_pace": _swim_pace(old_distance, moving, unit),
+        "new_moving_pace": _swim_pace(new_distance, moving, unit),
+        "garmin_stored_pace": _swim_pace(summary.get("averageSpeed"), 1, unit),
+    }
+    return {key: value for key, value in paces.items() if value is not None}
+
+
+def _saved_pool_swim_summary(activity_id: int) -> Dict[str, Any]:
+    """Read back the summary fields written by set_pool_swim_length_count."""
+    activity = garmin_client.get_activity(activity_id) or {}
+    summary = activity.get("summaryDTO")
+    if not summary:
+        raise ValueError(f"activity {activity_id} had no summary on read-back")
+    saved = {
+        "active_lengths": summary.get("numberOfActiveLengths"),
+        "distance_meters": summary.get("distance"),
+    }
+    unit = (summary.get("unitOfPoolLength") or {}).get("unitKey")
+    pace = _swim_pace(summary.get("averageSpeed"), 1, unit)
+    if pace is not None:
+        saved["garmin_stored_pace"] = pace
+    return saved
+
+
+def _effective_pool_length(
+    summary: Dict[str, Any], distance: float, lengths: int
+) -> float:
+    """Return the pool length in metres, not trusting a mismatched distance.
+
+    Distance / count is the most precise source while the two agree. If they
+    are off by half a length or more (for example Garmin saved a new count but
+    kept the old distance), use the pool length stored on the activity.
+    """
+    derived = distance / lengths
+    stored = _positive_number(summary.get("poolLength"))
+    if stored is None:
+        return derived
+    # Accept metres, centimetres, or yards for a yard pool.
+    candidates = [stored, stored / 100]
+    unit = (summary.get("unitOfPoolLength") or {}).get("unitKey")
+    if str(unit or "").lower().startswith("yard"):
+        candidates.append(stored * 0.9144)
+    nominal = min(candidates, key=lambda value: abs(value - derived))
+    if abs(distance - nominal * lengths) < nominal / 2:
+        return derived
+    return nominal
+
+
+def _pool_swim_state(activity_id: int) -> tuple[Dict[str, Any], Dict[str, Any]]:
+    """Return a pool swim's current length state and its raw summaryDTO."""
     activity = garmin_client.get_activity(activity_id) or {}
     summary = activity.get("summaryDTO") or {}
     activity_type = (activity.get("activityTypeDTO") or {}).get("typeKey")
@@ -177,7 +254,7 @@ def _pool_swim_state(activity_id: int) -> Dict[str, Any]:
     if distance is None:
         raise ValueError(f"activity {activity_id} has no usable swim distance")
 
-    pool_length_meters = distance / current_lengths
+    pool_length_meters = _effective_pool_length(summary, distance, current_lengths)
     if not 1 <= pool_length_meters <= 150:
         raise ValueError(
             f"activity {activity_id} implies an invalid pool length of "
@@ -196,7 +273,7 @@ def _pool_swim_state(activity_id: int) -> Dict[str, Any]:
         "effective_pool_length_meters": pool_length_meters,
         "pool_length": summary.get("poolLength"),
         "pool_length_unit": (summary.get("unitOfPoolLength") or {}).get("unitKey"),
-    }
+    }, summary
 
 
 def _build_exercise_sets(sets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -764,9 +841,19 @@ def register_tools(app):
         1,000 m.
 
         The first call should omit confirm (or pass false) to preview the exact
-        change. Pass confirm=true only after reviewing that preview. This edits
+        change, including the current and new average pace. Show the user the
+        count, distance and pace, and pass confirm=true only after they agree.
+        Total pace includes rest and moving pace does not; garmin_stored_pace
+        comes from Garmin's own average speed, which this tool does not write.
+        This edits
         Garmin Connect's stored activity summary; it does not rewrite the
         original FIT file or delete an individual FIT length record.
+
+        After writing, the activity is read back. The result says success=true
+        and verified=true only when Garmin returns the requested count and
+        distance. Otherwise it says success=false and verified=false with
+        write_committed=true, plus the saved values or the read-back error.
+        In that case check the activity before calling this tool again.
 
         Args:
             activity_id: ID of the pool-swimming activity to update
@@ -774,7 +861,9 @@ def register_tools(app):
             confirm: Must be true to apply the change; false returns a preview
         """
         tracker = WriteTracker(
-            "set_pool_swim_length_count", "Error updating pool swim length count"
+            "set_pool_swim_length_count",
+            "Error updating pool swim length count",
+            check_with="get_activity",
         )
         try:
             activity_id = numeric_id(activity_id, "activity_id")
@@ -782,7 +871,7 @@ def register_tools(app):
             if active_lengths <= 0:
                 return "active_lengths must be a positive whole number"
 
-            state = _pool_swim_state(activity_id)
+            state, summary = _pool_swim_state(activity_id)
             old_lengths = state["current_active_lengths"]
             pool_length_meters = state["effective_pool_length_meters"]
             target_distance = round(pool_length_meters * active_lengths, 3)
@@ -792,14 +881,26 @@ def register_tools(app):
                 "target_distance_meters": target_distance,
                 "lengths_delta": active_lengths - old_lengths,
             }
+            paces = _pool_swim_paces(
+                summary, state["current_distance_meters"], target_distance
+            )
+            if paces:
+                preview["pace"] = paces
 
-            if active_lengths == old_lengths:
+            distance_matches = (
+                abs(state["current_distance_meters"] - target_distance)
+                <= _SWIM_DISTANCE_TOLERANCE_M
+            )
+            if active_lengths == old_lengths and distance_matches:
                 return json.dumps(
                     {
                         "success": True,
                         "changed": False,
                         **preview,
-                        "message": "Pool swim already has the requested length count",
+                        "message": (
+                            "Pool swim already has the requested length count "
+                            "and matching distance"
+                        ),
                     },
                     indent=2,
                 )
@@ -810,7 +911,7 @@ def register_tools(app):
                         "confirmation_required": True,
                         **preview,
                         "message": (
-                            "Review the proposed length count and distance, then call "
+                            "Review the proposed length count, distance and pace, then call "
                             "again with confirm=true to apply it"
                         ),
                     },
@@ -827,11 +928,57 @@ def register_tools(app):
             )
             tracker.committed()
 
+            unverified = {
+                "success": False,
+                "write_committed": True,
+                "verified": False,
+                **preview,
+            }
+            try:
+                saved = _saved_pool_swim_summary(activity_id)
+            except Exception as e:
+                return json.dumps(
+                    {
+                        **unverified,
+                        "message": (
+                            "The write was sent and Garmin accepted it, but it is "
+                            "not confirmed: the activity could not be read back. Check the activity with get_activity "
+                            "before another update."
+                        ),
+                        "confirmation_error": str(e),
+                    },
+                    indent=2,
+                )
+
+            saved_lengths = _positive_number(saved["active_lengths"])
+            saved_distance = _positive_number(saved["distance_meters"])
+            if (
+                saved_lengths != active_lengths
+                or saved_distance is None
+                or abs(saved_distance - target_distance) > _SWIM_DISTANCE_TOLERANCE_M
+            ):
+                return json.dumps(
+                    {
+                        **unverified,
+                        "message": (
+                            "The write was sent and Garmin accepted it, but it is "
+                            "not confirmed: the saved count or distance differs "
+                            "from the requested one. Check the "
+                            "activity with get_activity before another update."
+                        ),
+                        "saved": saved,
+                    },
+                    indent=2,
+                )
+
             return json.dumps(
                 {
                     "success": True,
                     "changed": True,
+                    "write_committed": True,
+                    "verified": True,
                     **preview,
+                    "saved": saved,
                     "message": "Pool swim length count and distance successfully set",
                     "note": (
                         "Garmin Connect summary updated; the original uploaded FIT file "
