@@ -31,6 +31,8 @@ from garminconnect import (
     GarminConnectTooManyRequestsError,
 )
 
+from garmin_mcp.tool_deadline import ToolDeadlineExceeded
+
 logger = logging.getLogger(__name__)
 
 _MAX_BODY_CHARS = 500
@@ -134,6 +136,8 @@ class WriteTracker:
                 return "garmin_request", False
             # Read timeout / connection reset after the request went out.
             return "garmin_request", "unknown"
+        if isinstance(exc, ToolDeadlineExceeded) and not exc.sent:
+            return "garmin_request", False
         if isinstance(exc, TimeoutError):
             return "garmin_request", "unknown" if self.sent else False
         if isinstance(

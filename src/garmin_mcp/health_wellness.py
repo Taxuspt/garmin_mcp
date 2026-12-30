@@ -6,6 +6,7 @@ import datetime
 from typing import Any, Dict, List, Optional, Union
 
 from garmin_mcp.local_time import read_timezone
+from garmin_mcp.tool_deadline import ToolDeadlineExceeded, partial_range
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -1351,6 +1352,8 @@ def register_tools(app):
         few weeks for quick checks. Maximum: 90 nights per call.
         Empty nights are skipped; a failed request stops the range and returns
         an error identifying the failed date.
+        If the time limit is reached, returns the nights read so far with
+        continue_from, the start_date for the next call.
 
         Args:
             start_date: Start date in YYYY-MM-DD format
@@ -1370,6 +1373,7 @@ def register_tools(app):
             return "end_date must be on or after start_date."
 
         nights = []
+        partial: Dict[str, Any] = {}
         current = start
         while current <= end:
             date_str = current.isoformat()
@@ -1381,10 +1385,13 @@ def register_tools(app):
                     if len(entry) > 1:  # has more than just date
                         nights.append(entry)
             except Exception as e:
+                if isinstance(e, ToolDeadlineExceeded) and current > start:
+                    partial = partial_range(date_str, end_date)
+                    break
                 return f"Error retrieving sleep data for {date_str}: {str(e)}"
             current += datetime.timedelta(days=1)
 
-        if not nights:
+        if not nights and not partial:
             return f"No sleep data found between {start_date} and {end_date}."
 
         return json.dumps({
@@ -1392,6 +1399,7 @@ def register_tools(app):
             "end_date": end_date,
             "nights_requested": days,
             "nights_returned": len(nights),
+            **partial,
             "nights": nights,
         }, indent=2)
 
@@ -1602,6 +1610,8 @@ def register_tools(app):
         Garmin Connect has no range endpoint for this, so one request per day
         is made internally; at most 90 days per call. A failed request stops
         the range and returns an error identifying the failed date.
+        If the time limit is reached, returns the days read so far with
+        continue_from, the start_date for the next call.
         Each day lists only the behaviours marked YES (with drink amounts for
         quantity behaviours such as caffeine and alcohol). Days the user has
         not filled in are listed under ``not_logged`` instead. On a partly
@@ -1627,12 +1637,16 @@ def register_tools(app):
 
         days: List[Dict[str, Any]] = []
         not_logged: List[str] = []
+        partial: Dict[str, Any] = {}
         for offset in range(span):
             date = (start + datetime.timedelta(days=offset)).isoformat()
             try:
                 data = garmin_client.get_lifestyle_logging_data(date)
                 day = _compact_lifestyle_day(data, include_no)
             except Exception as e:
+                if isinstance(e, ToolDeadlineExceeded) and offset > 0:
+                    partial = partial_range(date, end.isoformat())
+                    break
                 return f"Error retrieving lifestyle logging data for {date}: {str(e)}"
             if day is None:
                 not_logged.append(date)
@@ -1642,6 +1656,7 @@ def register_tools(app):
             {
                 "start_date": start.isoformat(),
                 "end_date": end.isoformat(),
+                **partial,
                 "days": days,
                 "not_logged": not_logged,
             },
