@@ -14,11 +14,15 @@ import json
 import math
 import os
 import pathlib
+import random
 import sys
-from typing import Any, Dict, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 from xml.sax.saxutils import escape
 
+from pydantic import AliasChoices, BaseModel, Field
+
 from garmin_mcp.activity_analysis import _resolve_download_dir
+from garmin_mcp.write_errors import WriteTracker
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -165,6 +169,364 @@ def _build_course_payload(
         "startBearing": bearing,
         "endBearing": None,
         "geoPoints": geo_points,
+    }
+
+
+# --- Course Creator routing -------------------------------------------------
+#
+# The Course Creator on connect.garmin.com routes over Garmin's own map with
+# these course-service endpoints; the tools below call them the same way.
+
+# Route types as named in the Course Creator, mapped to the API's routeType.
+_ROUTE_TYPES = {
+    "popular": "POPULARITY",  # "Most Popular": Garmin's popularity routing
+    "most_direct": "FOLLOW_ROADS",  # "Most Direct": shortest along roads
+    "least_elevation": "MIN_ASCENT",
+    "free_flow": "FREE_FLOW",  # cycling only: fewer stops and turns
+}
+_ROUND_TRIP_ROUTE_TYPES = ("popular", "least_elevation", "free_flow")
+_CYCLING_COURSE_TYPES = {"ROAD_CYCLING", "GRAVEL_BIKING", "MOUNTAIN_BIKING"}
+
+# activity_type -> routing courseType (the routing profile), as the Course
+# Creator picks it: walking routes as hiking and other as mixed surface.
+_ROUTING_COURSE_TYPES = {
+    "running": "RUNNING",
+    "trail_running": "TRAIL_RUNNING",
+    "obstacle_run": "RUNNING",
+    "other": "MIXED_SURFACE",
+    "hiking": "HIKING",
+    "walking": "HIKING",
+    "cycling": "ROAD_CYCLING",
+    "road_biking": "ROAD_CYCLING",
+    "mountain_biking": "MOUNTAIN_BIKING",
+    "gravel_cycling": "GRAVEL_BIKING",
+}
+
+_ROUND_TRIP_DIRECTIONS = ("north", "south", "east", "west", "tailwind")
+_MAX_WAYPOINTS = 25
+
+# Course point types the Course Creator offers
+# (connect.garmin.com/web-data/course-points/coursePointsData.json), minus the
+# start/finish markers and generated distance markers it adds itself. The save
+# endpoint refuses some of its names: it knows RESTAURANT and WINERY_OR_BREWERY
+# as RESTAURANTS and WINERY_BREWERY_OR_DISTILLERY, RESTROOM, TRANSPORTATION and
+# WATER_STOP are deprecated for TOILET, TRANSPORT and WATER, and it takes no name
+# found for BIKE_SHOP_AND_REPAIR.
+_COURSE_POINT_TYPES = frozenset(
+    """
+    GENERIC INFO SERVICE
+    AID_STATION FIRST_AID FOOD WATER ENERGY_GEL SPORTS_DRINK
+    SPRINT HORS_CATEGORY FIRST_CATEGORY SECOND_CATEGORY THIRD_CATEGORY FOURTH_CATEGORY
+    TOILET SHOWER GEAR NAVAID TRANSPORT
+    TRANSITION CHECKPOINT MEETING_SPOT CAMPSITE SHELTER REST_AREA RACE_OBSTACLE_START
+    RACE_OBSTACLE_END SUMMIT TUNNEL BRIDGE VALLEY OVERLOOK STORE
+    ALERT DANGER OBSTACLE CROSSING STEEP_INCLINE SHARP_CURVE
+    CONVENIENCE COFFEE_SHOP PARK BANK_OR_ATM EMERGENCY RECREATION ATTRACTION LODGING
+    SHOPPING COMMUNITY RESTAURANTS WINERY_BREWERY_OR_DISTILLERY
+    """.split()
+)
+# The Creator's limits; devices show at most 15 characters of a point's name.
+_COURSE_POINT_NAME_MAX = 15
+_COURSE_POINT_NOTE_MAX = 250
+# Rest breaks and cutoffs are stored in seconds; the Creator caps both at 99:59:59.
+_COURSE_POINT_DURATION_MAX_MINUTES = 359999 // 60
+# Garmin rejects longer course names and descriptions.
+_COURSE_NAME_MAX = 128
+_COURSE_DESCRIPTION_MAX = 512
+
+CourseName = Annotated[str, Field(min_length=1, max_length=_COURSE_NAME_MAX)]
+CourseDescription = Annotated[Optional[str], Field(max_length=_COURSE_DESCRIPTION_MAX)]
+
+
+class Waypoint(BaseModel):
+    """A route waypoint; with a name it is also a course point on the watch."""
+
+    latitude: float = Field(
+        ge=-90, le=90, validation_alias=AliasChoices("latitude", "lat")
+    )
+    longitude: float = Field(
+        ge=-180, le=180, validation_alias=AliasChoices("longitude", "lon", "lng")
+    )
+    name: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=_COURSE_POINT_NAME_MAX,
+        description="Course point name shown on the watch (devices show 15 characters).",
+    )
+    type: Optional[Literal[tuple(sorted(_COURSE_POINT_TYPES))]] = Field(
+        None,
+        description=(
+            "Course point type; GENERIC when a name is given without one. "
+            "WINERY_BREWERY_OR_DISTILLERY also suits a bar or pub."
+        ),
+    )
+    note: Optional[str] = Field(
+        None, max_length=_COURSE_POINT_NOTE_MAX, description="Course point description."
+    )
+    rest_minutes: Optional[int] = Field(
+        None,
+        ge=1,
+        le=_COURSE_POINT_DURATION_MAX_MINUTES,
+        description="Rest break: a compatible watch starts a rest timer this long on arrival.",
+    )
+    cutoff_minutes: Optional[int] = Field(
+        None,
+        ge=1,
+        le=_COURSE_POINT_DURATION_MAX_MINUTES,
+        description="Cutoff: time from the course start by which to reach this point; "
+        "a compatible watch counts down to it.",
+    )
+
+
+def _avoid_params(
+    avoid_unpaved_roads: bool, avoid_high_traffic_roads: bool, avoid_road_closures: bool
+) -> Dict[str, str]:
+    params = {}
+    if avoid_road_closures:
+        params["avoidRoadClosures"] = "true"
+    if avoid_unpaved_roads:
+        params["avoidUnpavedRoads"] = "true"
+    if avoid_high_traffic_roads:
+        params["avoidHighTrafficRoads"] = "true"
+    return params
+
+
+def _check_route_options(activity_type: str, route_type: str) -> tuple:
+    """(activity_type_id, routing course type) or raise ValueError."""
+    activity_type = activity_type.lower()
+    activity_type_id = _ACTIVITY_TYPE_IDS.get(activity_type)
+    if activity_type_id is None:
+        raise ValueError(
+            f"unknown activity_type '{activity_type}'. "
+            f"Supported: {', '.join(sorted(_ACTIVITY_TYPE_IDS))}."
+        )
+    course_type = _ROUTING_COURSE_TYPES[activity_type]
+    if route_type == "free_flow" and course_type not in _CYCLING_COURSE_TYPES:
+        raise ValueError("route_type 'free_flow' is only available for cycling activity types.")
+    return activity_type_id, course_type
+
+
+def _parse_course_point(item: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """The course point a waypoint asks for (it has a name), or None."""
+    name = (item.get("name") or "").strip()
+    if not name:
+        if any(item.get(k) for k in ("type", "note", "rest_minutes", "cutoff_minutes")):
+            raise ValueError(
+                "a waypoint with a type, note, rest break or cutoff also needs a name"
+            )
+        return None
+    point_type = (item.get("type") or "GENERIC").strip().upper()
+    if point_type not in _COURSE_POINT_TYPES:
+        raise ValueError(
+            f"unknown course point type '{point_type}'. "
+            f"Supported: {', '.join(sorted(_COURSE_POINT_TYPES))}."
+        )
+    note = (item.get("note") or "").strip()
+    if len(name) > _COURSE_POINT_NAME_MAX:
+        raise ValueError(
+            f"course point name '{name}' is over {_COURSE_POINT_NAME_MAX} characters, "
+            "the most a watch shows; shorten it and put the full name in the note"
+        )
+    if len(note) > _COURSE_POINT_NOTE_MAX:
+        raise ValueError(f"a course point note is at most {_COURSE_POINT_NOTE_MAX} characters")
+    durations = {}
+    for key in ("rest_minutes", "cutoff_minutes"):
+        value = item.get(key)
+        if value is None:
+            continue
+        if not 1 <= int(value) <= _COURSE_POINT_DURATION_MAX_MINUTES:
+            raise ValueError(
+                f"{key} must be between 1 and {_COURSE_POINT_DURATION_MAX_MINUTES}"
+            )
+        durations[key] = int(value) * 60
+    return {
+        "name": name,
+        "type": point_type,
+        "note": note,
+        "rest_s": durations.get("rest_minutes"),
+        "cutoff_s": durations.get("cutoff_minutes"),
+    }
+
+
+def _parse_waypoints(waypoints: List[Any]) -> List[Dict[str, Any]]:
+    """Accept [[lat, lon], ...] or [{"latitude"/"lat", "longitude"/"lon"}, ...].
+
+    A dict waypoint with a "name" (and optional "type" and "note") also
+    becomes a course point; it is returned under "course_point".
+    """
+    points = []
+    for item in waypoints:
+        course_point = None
+        if isinstance(item, Waypoint):
+            item = item.model_dump()
+        if isinstance(item, dict):
+            lat = item.get("latitude", item.get("lat"))
+            lon = item.get("longitude", item.get("lon", item.get("lng")))
+            course_point = _parse_course_point(item)
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            lat, lon = item[0], item[1]
+        else:
+            raise ValueError(f"waypoint {item!r} is not [lat, lon]")
+        lat, lon = float(lat), float(lon)
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError(f"waypoint ({lat}, {lon}) is out of range")
+        point = {"latitude": lat, "longitude": lon}
+        if course_point:
+            point["course_point"] = course_point
+        points.append(point)
+    if len(points) < 2:
+        raise ValueError("at least two waypoints (start and end) are needed")
+    if len(points) > _MAX_WAYPOINTS:
+        raise ValueError(f"at most {_MAX_WAYPOINTS} waypoints are supported")
+    return points
+
+
+def _route_leg(client, start, end, route_type: str, course_type: str, avoid: Dict[str, str]):
+    """Routed points for one leg, as [{"latitude", "longitude"}, ...]."""
+    data = client.client.post(
+        "connectapi",
+        "/course-service/course/route/v2",
+        params={"routeType": route_type, "courseType": course_type, **avoid},
+        json={
+            "startLat": start["latitude"],
+            "startLon": start["longitude"],
+            "endLat": end["latitude"],
+            "endLon": end["longitude"],
+            "deviceType": "WEB",
+        },
+        api=True,
+    )
+    points = [
+        {"latitude": p[0], "longitude": p[1]}
+        for segment in (data or {}).get("route") or []
+        for p in segment
+    ]
+    if not points:
+        raise ValueError(
+            "Garmin found no route between "
+            f"({start['latitude']}, {start['longitude']}) and ({end['latitude']}, {end['longitude']})"
+        )
+    return points
+
+
+def _with_elevation(client, points: List[Dict[str, float]]) -> List[Dict[str, float]]:
+    """Fill in elevations from Garmin's elevation service (as the Creator does)."""
+    data = client.client.post(
+        "connectapi",
+        "/course-service/course/elevation",
+        params={"smoothingEnabled": "true"},
+        json=[[p["latitude"], p["longitude"], None] for p in points],
+        api=True,
+    )
+    if isinstance(data, list) and len(data) == len(points):
+        for p, row in zip(points, data):
+            if isinstance(row, (list, tuple)) and len(row) >= 3 and row[2] is not None:
+                p["elevation"] = row[2]
+    return points
+
+
+def _route_summary(points: List[Dict[str, Any]]) -> Dict[str, Any]:
+    distance = sum(_haversine(points[i - 1], points[i]) for i in range(1, len(points)))
+    gain = loss = 0.0
+    for i in range(1, len(points)):
+        a, b = points[i - 1].get("elevation"), points[i].get("elevation")
+        if a is not None and b is not None:
+            gain += max(b - a, 0.0)
+            loss += max(a - b, 0.0)
+    return {
+        "distance_m": round(distance, 1),
+        "elevation_gain_m": round(gain, 1),
+        "elevation_loss_m": round(loss, 1),
+        "points_count": len(points),
+    }
+
+
+def _elevation_warning(points: List[Dict[str, Any]]) -> Dict[str, str]:
+    """A warning to merge into the result when the climb is not complete."""
+    missing = sum(p.get("elevation") is None for p in points)
+    if not missing:
+        return {}
+    return {
+        "warning": (
+            f"Garmin returned no elevation for {missing} of {len(points)} points, "
+            "so the climb is incomplete."
+        )
+    }
+
+
+def _course_points(stops, stop_indexes, points) -> List[Dict[str, Any]]:
+    """Course points for the named stops, placed at their distance along the route.
+
+    stop_indexes[i] is the index in points where stop i's leg starts or ends.
+    The point keeps the stop's own position, as the Creator does for a point
+    placed beside the line.
+    """
+    cumulative = [0.0]
+    for i in range(1, len(points)):
+        cumulative.append(cumulative[-1] + _haversine(points[i - 1], points[i]))
+    result = []
+    for stop, index in zip(stops, stop_indexes):
+        wanted = stop.get("course_point")
+        if not wanted:
+            continue
+        result.append(
+            {
+                "name": wanted["name"],
+                "coursePointType": wanted["type"],
+                "note": wanted["note"] or None,
+                "lat": stop["latitude"],
+                "lon": stop["longitude"],
+                "distance": round(cumulative[index], 1),
+                "elevation": points[index].get("elevation"),
+                "restDuration": wanted["rest_s"],
+                "cutoffDuration": wanted["cutoff_s"],
+                "timestamp": None,
+                "coursePointId": None,
+            }
+        )
+    result.sort(key=lambda p: p["distance"])
+    return result
+
+
+def _save_course(
+    client,
+    tracker: WriteTracker,
+    points,
+    course_name,
+    activity_type_id,
+    description,
+    elevation_gain: Optional[float] = None,
+    elevation_loss: Optional[float] = None,
+    course_points: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Save routed points as a course.  Garmin stores the climb it is sent
+    rather than working it out, so it is filled in here."""
+    if elevation_gain is None or elevation_loss is None:
+        summary = _route_summary(points)
+        elevation_gain = summary["elevation_gain_m"]
+        elevation_loss = summary["elevation_loss_m"]
+    payload = _build_course_payload(
+        {"geoPoints": points},
+        course_name=course_name,
+        activity_type_id=activity_type_id,
+        description=description,
+    )
+    payload["elevationGainMeter"] = elevation_gain
+    payload["elevationLossMeter"] = elevation_loss
+    payload["coursePoints"] = course_points or []
+    tracker.sending()
+    saved = client.client.post("connectapi", "/course-service/course", json=payload, api=True)
+    tracker.committed()
+    return {
+        "status": "success",
+        "course_id": saved.get("courseId"),
+        "name": saved.get("courseName"),
+        "distance_m": saved.get("distanceMeter"),
+        "elevation_gain_m": saved.get("elevationGainMeter"),
+        "elevation_loss_m": saved.get("elevationLossMeter"),
+        "activity_type_id": saved.get("activityTypePk"),
+        "course_points_count": len(saved.get("coursePoints") or []),
+        "url": f"https://connect.{client.client.domain}/modern/course/{saved.get('courseId')}",
     }
 
 
@@ -500,6 +862,262 @@ def register_tools(app):
 
         except Exception as e:
             return f"Error uploading course: {str(e)}"
+
+    @app.tool()
+    async def create_course_from_waypoints(
+        waypoints: Annotated[
+            List[Union[Tuple[float, float], Waypoint]],
+            Field(min_length=2, max_length=_MAX_WAYPOINTS),
+        ],
+        course_name: CourseName,
+        activity_type: str = "running",
+        route_type: str = "popular",
+        avoid_unpaved_roads: bool = False,
+        avoid_high_traffic_roads: bool = False,
+        avoid_road_closures: bool = False,
+        description: CourseDescription = None,
+        save: bool = True,
+    ) -> str:
+        """Create a Garmin Connect Course routed through waypoints
+
+        Works like the Course Creator on connect.garmin.com: each leg between
+        consecutive waypoints is routed over Garmin's map, and elevations come
+        from Garmin's elevation service.
+
+        Args:
+            waypoints: Start, optional via points and end, as [[lat, lon], ...]
+                or [{"latitude": .., "longitude": ..}, ...]; 2 to 25 points.
+                Repeat the start at the end for a loop. A waypoint object
+                with a "name" (at most 15 characters, all a watch shows) also
+                becomes a course point, which the watch shows by name and
+                announces on approach; optional "type" (GENERIC by default,
+                e.g. WATER, FOOD, SUMMIT, ATTRACTION, PARK, COFFEE_SHOP,
+                DANGER), "note" (at most 250 characters, a good place for
+                a longer name), "rest_minutes" (a rest break the watch times
+                on arrival) and "cutoff_minutes" (time from the start by
+                which to reach the point; the watch counts down to it).
+            course_name: Name of the course. Max 128 characters.
+            activity_type: One of running, trail_running, obstacle_run,
+                hiking, road_biking, gravel_cycling, mountain_biking or other.
+                walking is saved and routed as hiking, cycling as road_biking.
+                It also picks the routing profile.
+            route_type: popular (Garmin's popularity routing, the Creator's
+                default), most_direct (shortest along roads), least_elevation,
+                free_flow (cycling only: fewer stops and turns) or freehand
+                (straight lines between the waypoints, no routing).
+            avoid_unpaved_roads: Avoid unpaved roads.
+            avoid_high_traffic_roads: Avoid high-traffic roads.
+            avoid_road_closures: Avoid known road closures.
+            description: Optional description. Max 512 characters.
+            save: False returns the route's distance and climb without
+                creating the course.
+        """
+        tracker = WriteTracker(
+            "create_course_from_waypoints", "Error creating course", check_with="get_courses"
+        )
+        try:
+            route_type = route_type.lower()
+            if route_type != "freehand" and route_type not in _ROUTE_TYPES:
+                raise ValueError(
+                    f"unknown route_type '{route_type}'. "
+                    f"Supported: {', '.join([*_ROUTE_TYPES, 'freehand'])}."
+                )
+            activity_type_id, course_type = _check_route_options(activity_type, route_type)
+            stops = _parse_waypoints(waypoints)
+
+            if route_type == "freehand":
+                points = [{"latitude": p["latitude"], "longitude": p["longitude"]} for p in stops]
+                stop_indexes = list(range(len(stops)))
+            else:
+                avoid = _avoid_params(
+                    avoid_unpaved_roads, avoid_high_traffic_roads, avoid_road_closures
+                )
+                points = []
+                stop_indexes = [0]
+                for start, end in zip(stops, stops[1:]):
+                    leg = _route_leg(
+                        garmin_client, start, end, _ROUTE_TYPES[route_type], course_type, avoid
+                    )
+                    if points and leg and points[-1] == leg[0]:
+                        leg = leg[1:]
+                    points.extend(leg)
+                    stop_indexes.append(len(points) - 1)
+            points = _with_elevation(garmin_client, points)
+            course_points = _course_points(stops, stop_indexes, points)
+
+            if not save:
+                return json.dumps(
+                    {
+                        "status": "preview",
+                        "name": course_name,
+                        **_route_summary(points),
+                        **_elevation_warning(points),
+                        "course_points": [
+                            {
+                                "name": p["name"],
+                                "type": p["coursePointType"],
+                                "distance_m": p["distance"],
+                                **(
+                                    {"rest_minutes": p["restDuration"] // 60}
+                                    if p["restDuration"]
+                                    else {}
+                                ),
+                                **(
+                                    {"cutoff_minutes": p["cutoffDuration"] // 60}
+                                    if p["cutoffDuration"]
+                                    else {}
+                                ),
+                            }
+                            for p in course_points
+                        ],
+                    },
+                    indent=2,
+                )
+            warning = _elevation_warning(points)
+            result = _save_course(
+                garmin_client,
+                tracker,
+                points,
+                course_name,
+                activity_type_id,
+                description,
+                course_points=course_points,
+            )
+            return json.dumps({**result, **warning}, indent=2)
+        except Exception as e:
+            return tracker.error(e)
+
+    @app.tool()
+    async def create_round_trip_course(
+        start_latitude: float,
+        start_longitude: float,
+        distance_km: float,
+        course_name: CourseName,
+        activity_type: str = "running",
+        direction: str = "random",
+        route_type: str = "popular",
+        avoid_unpaved_roads: bool = False,
+        avoid_high_traffic_roads: bool = False,
+        avoid_road_closures: bool = False,
+        alternative: int = 1,
+        description: CourseDescription = None,
+        save: bool = True,
+    ) -> str:
+        """Create a loop course of about a given length from a start point
+
+        This is the Course Creator's automatic (round trip) mode. Garmin
+        proposes up to three loops; call with save=false to compare them, then
+        again with the chosen alternative and the direction the preview
+        reports.
+
+        Args:
+            start_latitude: Latitude of the start (and finish).
+            start_longitude: Longitude of the start (and finish).
+            distance_km: Wanted length in kilometres; Garmin's loops come out
+                near it, not exactly on it.
+            course_name: Name of the course. Max 128 characters.
+            activity_type: One of running, trail_running, obstacle_run,
+                hiking, road_biking, gravel_cycling, mountain_biking or other.
+                walking is saved and routed as hiking, cycling as road_biking.
+            direction: north, south, east, west, tailwind (head out against
+                the wind, come back with it) or random.
+            route_type: popular, least_elevation or free_flow (cycling only).
+            avoid_unpaved_roads: Avoid unpaved roads.
+            avoid_high_traffic_roads: Avoid high-traffic roads.
+            avoid_road_closures: Avoid known road closures.
+            alternative: Which of Garmin's loops to save, 1-based.
+            description: Optional description. Max 512 characters.
+            save: False lists the proposed loops without creating a course.
+        """
+        tracker = WriteTracker(
+            "create_round_trip_course",
+            "Error creating round trip course",
+            check_with="get_courses",
+        )
+        try:
+            route_type = route_type.lower()
+            if route_type not in _ROUND_TRIP_ROUTE_TYPES:
+                raise ValueError(
+                    f"unknown route_type '{route_type}' for a round trip. "
+                    f"Supported: {', '.join(_ROUND_TRIP_ROUTE_TYPES)}."
+                )
+            direction = direction.lower()
+            if direction == "random":
+                direction = random.choice(_ROUND_TRIP_DIRECTIONS[:4])
+            if direction not in _ROUND_TRIP_DIRECTIONS:
+                raise ValueError(
+                    f"unknown direction '{direction}'. "
+                    f"Supported: {', '.join(_ROUND_TRIP_DIRECTIONS)}, random."
+                )
+            if not 0 < distance_km <= 500:
+                raise ValueError("distance_km must be between 0 and 500.")
+            activity_type_id, course_type = _check_route_options(activity_type, route_type)
+            _parse_waypoints([[start_latitude, start_longitude]] * 2)
+
+            data = garmin_client.client.connectapi(
+                "/course-service/course/roundTripRoutes/multiple",
+                params={
+                    "startLat": start_latitude,
+                    "startLon": start_longitude,
+                    "distance": int(distance_km * 1000),
+                    "direction": direction.upper(),
+                    "courseType": course_type,
+                    "routeType": _ROUTE_TYPES[route_type],
+                    **_avoid_params(
+                        avoid_unpaved_roads, avoid_high_traffic_roads, avoid_road_closures
+                    ),
+                },
+            )
+            loops = [
+                c for c in (data or {}).get("roundTripRouteCourses") or [] if c.get("geoPoints")
+            ]
+            if not loops:
+                raise ValueError("Garmin proposed no loop from this start point.")
+
+            if not save:
+                return json.dumps(
+                    {
+                        "status": "preview",
+                        "direction": direction,
+                        "alternatives": [
+                            {
+                                "alternative": i,
+                                "distance_m": round(c.get("distanceMeter") or 0, 1),
+                                "elevation_gain_m": round(c.get("elevationGainMeter") or 0, 1),
+                                "elevation_loss_m": round(c.get("elevationLossMeter") or 0, 1),
+                                "points_count": len(c["geoPoints"]),
+                            }
+                            for i, c in enumerate(loops, 1)
+                        ],
+                    },
+                    indent=2,
+                )
+
+            if not 1 <= alternative <= len(loops):
+                raise ValueError(f"alternative must be between 1 and {len(loops)}.")
+            points = [
+                {
+                    "latitude": p["latitude"],
+                    "longitude": p["longitude"],
+                    "elevation": p.get("elevation"),
+                }
+                for p in loops[alternative - 1]["geoPoints"]
+            ]
+            chosen = loops[alternative - 1]
+            result = _save_course(
+                garmin_client,
+                tracker,
+                points,
+                course_name,
+                activity_type_id,
+                description,
+                elevation_gain=chosen.get("elevationGainMeter"),
+                elevation_loss=chosen.get("elevationLossMeter"),
+            )
+            result["direction"] = direction
+            return json.dumps(result, indent=2)
+        except Exception as e:
+            return tracker.error(e)
 
     @app.tool()
     async def delete_course(course_id: int, confirm: bool = False) -> str:
