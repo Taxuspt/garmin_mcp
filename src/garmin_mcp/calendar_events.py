@@ -7,9 +7,9 @@ from datetime import date
 from typing import Annotated, Any, Dict, List, Literal, Optional
 from zoneinfo import ZoneInfo
 
-from garminconnect import GarminConnectTooManyRequestsError
 from pydantic import Field
 
+from garmin_mcp.request_errors import should_stop
 from garmin_mcp.write_errors import WriteTracker
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -129,11 +129,31 @@ def _fetch_event_detail(item: Dict[str, Any]) -> Dict[str, Any]:
     else:
         return {}
 
-    try:
-        return _as_dict(garmin_client.connectapi(path))
-    except Exception:
-        # Event-detail availability must not make the calendar list unusable.
-        return {}
+    return _as_dict(garmin_client.connectapi(path))
+
+
+def _curate_events(items: List[Dict[str, Any]]) -> tuple[List[Dict[str, Any]], int]:
+    """Curate events with their details; also count the details not read.
+
+    Event-detail availability must not make the calendar list unusable, but
+    the caller has to know that a missing goal time may just be unread. After
+    a rate limit or outage the remaining details are not requested.
+    """
+    events = []
+    unread = 0
+    stopped = False
+    for item in items:
+        detail: Dict[str, Any] = {}
+        if stopped:
+            unread += 1
+        else:
+            try:
+                detail = _fetch_event_detail(item)
+            except Exception as e:
+                unread += 1
+                stopped = should_stop(e)
+        events.append(_curate_event(item, detail))
+    return events, unread
 
 
 def _goal_time_seconds(detail: Dict[str, Any]) -> Optional[float]:
@@ -290,21 +310,21 @@ def _read_notes(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Return the curated notes behind calendar feed items.
 
     The feed has the ID, date and title but not the text. When a note itself
-    cannot be read, report those, so one note does not hide the others. Once
-    Garmin answers 429, the remaining notes are not requested.
+    cannot be read, report those, so one note does not hide the others. After a
+    rate limit or outage, the remaining notes are not requested.
     """
     notes = []
-    rate_limit = None
+    stop_error = None
     for item in items:
-        error = rate_limit
+        error: Optional[Exception] = stop_error
         if error is None:
             try:
                 notes.append(_curate_note(_fetch_note(item["id"])))
                 continue
-            except GarminConnectTooManyRequestsError as e:
-                error = rate_limit = e
             except Exception as e:
                 error = e
+                if should_stop(e):
+                    stop_error = e
         notes.append(
             {
                 "note_id": item["id"],
@@ -361,7 +381,8 @@ def register_tools(app):
         time when the organiser published it, and two flags: is_race marks
         the entry as a race rather than a general event, and primary_event
         marks the goal race that an active training plan targets. Goal time
-        comes from a per-event detail request.
+        comes from a per-event detail request; a warning says when some of
+        those could not be read.
 
         Args:
             start_date: Start date in YYYY-MM-DD format
@@ -373,7 +394,7 @@ def register_tools(app):
             if start > end:
                 return "start_date must be on or before end_date."
 
-            events: List[Dict[str, Any]] = []
+            items: List[Dict[str, Any]] = []
             seen = set()
             for year, month in _month_range(start, end):
                 for item in _fetch_month(year, month):
@@ -396,8 +417,9 @@ def register_tools(app):
                     if key in seen:
                         continue
                     seen.add(key)
-                    events.append(_curate_event(item, _fetch_event_detail(item)))
+                    items.append(item)
 
+            events, unread = _curate_events(items)
             events.sort(key=lambda event: (event["date"], event["title"] or ""))
 
             curated = {
@@ -405,6 +427,11 @@ def register_tools(app):
                 "date_range": {"start": start_date, "end": end_date},
                 "events": events,
             }
+            if unread:
+                curated["warning"] = (
+                    f"Details of {unread} event(s) could not be read, so a goal "
+                    "time may be missing. Try again later."
+                )
             return json.dumps(curated, indent=2, ensure_ascii=False)
         except ValueError as e:
             return str(e)
