@@ -116,6 +116,9 @@ def test_recovery_from_readiness_uses_latest_snapshot():
 
 
 class _FakeClient:
+    def now(self):
+        return datetime.now(timezone.utc)
+
     def __init__(self, readiness=None, morning=None, activities=None):
         self._readiness = readiness
         self._morning = morning
@@ -198,6 +201,7 @@ def test_collect_does_not_label_current_activity_estimate_as_past_date():
 
     now = datetime(2026, 10, 19, 18, tzinfo=timezone.utc)
     client = Mock()
+    client.now.return_value = datetime.now(timezone.utc)
     client.get_training_readiness.return_value = []
     client.get_morning_training_readiness.return_value = None
     client.get_activities.return_value = [{
@@ -218,6 +222,7 @@ def test_collect_surfaces_errors_when_all_sources_fail():
     import pytest
 
     client = Mock()
+    client.now.return_value = datetime.now(timezone.utc)
     client.get_training_readiness.side_effect = Exception("readiness unavailable")
     client.get_morning_training_readiness.side_effect = Exception("morning unavailable")
     client.get_activities.side_effect = Exception("activities unavailable")
@@ -229,6 +234,7 @@ def test_collect_keeps_source_errors_when_another_source_succeeds():
     from unittest.mock import Mock
 
     client = Mock()
+    client.now.return_value = datetime.now(timezone.utc)
     client.get_training_readiness.side_effect = Exception("readiness unavailable")
     client.get_morning_training_readiness.return_value = {"recoveryTime": 120}
     curated = _collect_recovery_time(client, "2026-09-12")
@@ -242,6 +248,7 @@ def test_collect_surfaces_activity_failure_after_empty_readiness():
     import pytest
 
     client = Mock()
+    client.now.return_value = datetime.now(timezone.utc)
     client.get_training_readiness.return_value = []
     client.get_morning_training_readiness.return_value = None
     client.get_activities.side_effect = Exception("activity request failed")

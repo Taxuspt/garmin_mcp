@@ -12,6 +12,8 @@ from typing import Any, Dict, Optional
 
 from garminconnect import GarminConnectNotFoundError
 
+from garmin_mcp.local_time import user_today
+
 # The garmin_client will be set by the main file
 garmin_client = None
 
@@ -77,12 +79,13 @@ def register_tools(app):
 
         Args:
             start_date: First day in YYYY-MM-DD format
-            end_date: Last day in YYYY-MM-DD format (default: today)
+            end_date: Last day in YYYY-MM-DD format (default: today in GARMIN_TZ if
+                set, otherwise in the Garmin profile's time zone)
             limit: Maximum number of recordings to return (1-200, default 50)
         """
         try:
             start = _validate_date(start_date, "start_date")
-            end = _validate_date(end_date, "end_date") if end_date else datetime.date.today().isoformat()
+            end = _validate_date(end_date, "end_date") if end_date else user_today(garmin_client).isoformat()
             if start > end:
                 return "Error: start_date must not be after end_date"
             if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= _MAX_LIMIT:

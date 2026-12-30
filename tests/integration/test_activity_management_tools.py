@@ -1563,6 +1563,47 @@ async def test_create_manual_activity_custom_fields(app_with_activity_management
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("args, garmin_tz, expected", [
+    ({"time_zone": "Europe/Lisbon"}, "Asia/Tokyo", "Europe/Lisbon"),
+    ({}, "Asia/Tokyo", "Asia/Tokyo"),
+    ({}, None, "America/New_York"),
+])
+async def test_create_manual_activity_time_zone_order(
+    app_with_activity_management, mock_garmin_client, monkeypatch, args, garmin_tz, expected
+):
+    """The argument, then GARMIN_TZ, then the Garmin profile; never plain UTC."""
+    if garmin_tz:
+        monkeypatch.setenv("GARMIN_TZ", garmin_tz)
+    mock_garmin_client.get_user_timezone.return_value = "America/New_York"
+    mock_garmin_client.create_manual_activity.return_value = {}
+
+    result = await app_with_activity_management.call_tool(
+        "create_manual_activity",
+        {"type_key": "yoga", "date": "2024-03-01", "duration_minutes": 30, **args},
+    )
+
+    assert mock_garmin_client.create_manual_activity.call_args.kwargs["time_zone"] == expected
+    assert json.loads(result[0][0].text)["time_zone"] == expected
+
+
+@pytest.mark.asyncio
+async def test_create_manual_activity_asks_for_an_unknown_zone(
+    app_with_activity_management, mock_garmin_client
+):
+    mock_garmin_client.get_user_timezone.return_value = None
+
+    result = await app_with_activity_management.call_tool(
+        "create_manual_activity",
+        {"type_key": "yoga", "date": "2024-03-01", "duration_minutes": 30},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert "Pass time_zone" in data["message"]
+    assert data["write_committed"] is False
+    mock_garmin_client.create_manual_activity.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_create_manual_activity_default_name_from_type_key(
     app_with_activity_management, mock_garmin_client
 ):

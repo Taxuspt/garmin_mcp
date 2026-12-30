@@ -19,6 +19,7 @@ def mock_garmin_client():
     client = Mock()
     # garminconnect's now() is aware, in the Garmin profile's zone.
     client.now = Mock(side_effect=lambda: datetime.now(timezone.utc))
+    client.get_user_timezone = Mock(return_value="UTC")
 
     # Configure mock to have all the methods we need
     # By default, methods return None (can be overridden in tests)

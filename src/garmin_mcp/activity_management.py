@@ -7,6 +7,7 @@ import sys
 from typing import Any, Dict, List, Optional, Union
 
 from garmin_mcp.ids import numeric_id
+from garmin_mcp.local_time import user_timezone_name
 from garmin_mcp.write_errors import WriteTracker
 
 # FIT stores lap distance as uint32 centimetres. A device that writes a small
@@ -1449,7 +1450,7 @@ def register_tools(app):
         start_time: str = "09:00",
         activity_name: str = "",
         distance_km: float = 0.0,
-        time_zone: str = "UTC",
+        time_zone: Optional[str] = None,
     ) -> str:
         """Log a manual activity in Garmin Connect — useful for activities done without a watch.
 
@@ -1464,7 +1465,8 @@ def register_tools(app):
             start_time: Start time as HH:MM (24-hour, default 09:00)
             activity_name: Optional title; defaults to the type_key if not provided
             distance_km: Distance in kilometres (default 0.0 for non-distance activities)
-            time_zone: IANA time zone for the activity (default UTC)
+            time_zone: IANA time zone of date and start_time. Defaults to
+                GARMIN_TZ if set, otherwise the Garmin profile's time zone
 
         If a write fails with write_committed="unknown", check whether the
         activity exists before retrying to avoid creating a duplicate.
@@ -1494,6 +1496,7 @@ def register_tools(app):
 
             name = activity_name.strip() or type_key.replace("_", " ").title()
             start_datetime = f"{date}T{start_time}:00.000"
+            time_zone = (time_zone or "").strip() or user_timezone_name(garmin_client)
 
             tracker.sending()
             result = garmin_client.create_manual_activity(
@@ -1508,6 +1511,7 @@ def register_tools(app):
 
             return json.dumps({
                 "success": True,
+                "time_zone": time_zone,
                 "activity": result,
             }, indent=2)
         except Exception as e:
