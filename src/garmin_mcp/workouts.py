@@ -476,6 +476,37 @@ def _curate_workout_summary(workout: dict) -> dict:
     return {k: v for k, v in summary.items() if v is not None}
 
 
+_ESTIMATE_FIELDS = ("estimatedDurationInSecs", "estimatedDistanceInMeters")
+
+
+def _step_lengths(container: dict) -> list:
+    """What a workout's (or segment's, or repeat's) total length depends on."""
+    lengths = []
+    for item in container.get("workoutSegments") or container.get("workoutSteps") or []:
+        condition = item.get("endCondition") or {}
+        lengths.append((
+            condition.get("conditionTypeId"),
+            item.get("endConditionValue"),
+            item.get("numberOfIterations"),
+            _step_lengths(item),
+        ))
+    return lengths
+
+
+def _drop_stale_estimates(workout_data: dict, current: dict) -> None:
+    """Drop estimates that describe the workout as it was before this edit.
+
+    Garmin stores the totals it is sent, and works them out itself only when
+    they are absent. It can't for steps that end on reps or a lap press, so an
+    estimate is kept if the lengths are unchanged or the caller set a new one.
+    """
+    if _step_lengths(workout_data) == _step_lengths(current):
+        return
+    for field in _ESTIMATE_FIELDS:
+        if workout_data.get(field) == current.get(field):
+            workout_data.pop(field, None)
+
+
 # garminconnect's get_workouts returns a single page (start=0, limit=100 by
 # default), so one call silently drops the rest of a larger library.
 _WORKOUTS_PAGE_SIZE = 100
@@ -1894,6 +1925,11 @@ def register_tools(app):
         get_workout_by_id(workout_id, raw=true), change what is needed and send
         all of it back. The format rules of upload_workout apply.
 
+        If the length of any step changes, the old estimatedDurationInSecs and
+        estimatedDistanceInMeters are dropped and Garmin works out new ones. It
+        can't for steps that end on reps or a lap press; set a new estimate
+        yourself for those.
+
         Args:
             workout_id: ID of the workout to change (from get_workouts)
             workout_data: The complete workout in Garmin's JSON format
@@ -1916,6 +1952,9 @@ def register_tools(app):
             _validate_end_condition_steps(workout_data)
             _validate_target_type_steps(workout_data)
             _validate_repeat_iterations(workout_data)
+            current = garmin_client.get_workout_by_id(workout_id)
+            if isinstance(current, dict):
+                _drop_stale_estimates(workout_data, current)
             tracker.sending()
             garmin_client.update_workout(workout_id, workout_data)
             tracker.committed()
