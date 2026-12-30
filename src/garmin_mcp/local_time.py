@@ -2,11 +2,9 @@
 
 Write tools hand garminconnect timestamps with an explicit UTC offset, so the
 instant never depends on the server host's zone (in Docker or a remote HTTP
-deployment the host usually runs in UTC while the user doesn't).
-
-Every tool finds the user's zone in the same order: GARMIN_TZ (an IANA name
-such as "America/Los_Angeles"), then the Garmin profile's zone, then the
-host's zone if the profile can't be read.
+deployment the host usually runs in UTC while the user doesn't). GARMIN_TZ (an IANA name such as "America/Los_Angeles") says which zone the
+user's local times are in. Without it, tools that pass their client to
+resolve_local_time use the Garmin profile's zone; the others default to UTC.
 """
 
 import datetime
@@ -42,7 +40,11 @@ def read_timezone() -> Optional[datetime.tzinfo]:
 
 
 def user_today(client, now: Optional[datetime.datetime] = None) -> datetime.date:
-    """The user's current date, or their date at ``now`` (an aware datetime)."""
+    """The user's current date, or their date at ``now`` (an aware datetime).
+
+    Their zone is GARMIN_TZ if set and valid, otherwise the Garmin profile's
+    (the library falls back to the host's zone if it can't read the profile).
+    """
     zone = read_timezone() or client.now().tzinfo
     return (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(zone).date()
 
@@ -65,20 +67,19 @@ def user_timezone_name(client) -> str:
     )
 
 
-def resolve_local_time(
-    value: Optional[str], client, keep_offset: bool = False
-) -> datetime.datetime:
+def resolve_local_time(value: Optional[str], client=None) -> datetime.datetime:
     """Parse a user date or timestamp into an aware datetime.
 
     - "YYYY-MM-DD": that day at DATE_ONLY_TIME in the user's zone.
     - "YYYY-MM-DDTHH:MM[:SS]": wall-clock time in the user's zone.
-    - A timestamp with an offset (or "Z") keeps its instant. It is converted to
-      the user's zone, because Garmin files the entry under the local date. It
-      keeps its offset if that zone is unknown or ``keep_offset`` is set.
+    - A timestamp with an offset (or "Z") keeps its instant. With a client it
+      is converted to the user's zone, because Garmin files the entry under the
+      local date; without one, or if that zone is unknown, it keeps its offset.
     - None or an empty string: now in the user's zone.
 
-    The user's zone is GARMIN_TZ if set, otherwise the Garmin profile's zone
-    (garminconnect falls back to the host's zone if it can't read the profile).
+    The user's zone is GARMIN_TZ if set. Otherwise it is the Garmin profile's
+    zone when a garminconnect client is given (the library falls back to the
+    host's zone if it can't read the profile), or UTC without a client.
     """
     configured_tz = user_timezone()
 
@@ -86,7 +87,7 @@ def resolve_local_time(
         # Looked up only when needed: the first client.now() reads the profile.
         if configured_tz is not None:
             return configured_tz
-        return client.now().tzinfo
+        return client.now().tzinfo if client is not None else datetime.timezone.utc
 
     if value is None or not str(value).strip():
         return datetime.datetime.now(zone())
@@ -107,12 +108,12 @@ def resolve_local_time(
 
     if dt.tzinfo is None:
         user_zone = zone()
-        if isinstance(user_zone, ZoneInfo):
+        if client is None or isinstance(user_zone, ZoneInfo):
             return dt.replace(tzinfo=user_zone)
         # The library's fallback is the host's offset right now, which can be
         # an hour off on the other side of a DST change.
         return dt.astimezone()
-    if not keep_offset:
+    if client is not None:
         user_zone = zone()
         # GARMIN_TZ and the profile give a ZoneInfo. Anything else is the
         # library's fallback to the host's zone, a worse guess than the offset.

@@ -64,11 +64,11 @@ def register_tools(app):
     ) -> str:
         """Add body composition data
         
-        Times without an offset are read in GARMIN_TZ if set, otherwise in the
-        Garmin profile's time zone.
+        Times without an offset use GARMIN_TZ (IANA name) if set,
+        otherwise UTC. Supply an offset or GARMIN_TZ for the user's local time.
 
         Args:
-            date: Date (YYYY-MM-DD, recorded at 12:00 in that zone) or timestamp
+            date: Date (YYYY-MM-DD, recorded at 12:00 in GARMIN_TZ or UTC) or timestamp
                 (YYYY-MM-DDTHH:MM[:SS], optionally with a UTC offset)
             weight: Weight in kg
             percent_fat: Body fat percentage
@@ -101,7 +101,7 @@ def register_tools(app):
             # Send an explicit UTC offset: garminconnect (>= 0.3.17) keeps an
             # aware timestamp as-is, while a naive one would be read in the
             # Garmin profile's zone and could be ambiguous across a DST change.
-            measured_at = resolve_local_time(date, garmin_client, keep_offset=True)
+            measured_at = resolve_local_time(date)
             send = garmin_client.add_body_composition  # waits for the login
             tracker.sending()
             result = send(
@@ -140,13 +140,12 @@ def register_tools(app):
             pulse: Pulse rate
             notes: Optional notes
             timestamp: When the reading was taken, as YYYY-MM-DDTHH:MM[:SS]
-                with an optional UTC offset. Without an offset it is read in
-                GARMIN_TZ if set, otherwise in the Garmin profile's time zone.
-                Defaults to now in that zone.
+                with an optional UTC offset. Without an offset, GARMIN_TZ is
+                used if set, otherwise UTC. Defaults to now in that zone.
         """
         tracker = WriteTracker("set_blood_pressure", "Error setting blood pressure values")
         try:
-            measured_at = resolve_local_time(timestamp, garmin_client, keep_offset=True)
+            measured_at = resolve_local_time(timestamp)
             # garminconnect keeps the offset-aware wall time as local and
             # converts it to GMT itself.
             send = garmin_client.set_blood_pressure  # waits for the login

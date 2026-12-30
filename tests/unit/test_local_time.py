@@ -3,7 +3,6 @@
 import datetime
 import json
 import time
-from zoneinfo import ZoneInfo
 
 import pytest
 from garminconnect import Garmin
@@ -13,20 +12,6 @@ from unittest.mock import Mock
 
 from garmin_mcp import data_management, devices
 from garmin_mcp.local_time import format_epoch_ms, resolve_local_time
-
-
-def _profile(zone="UTC"):
-    """A client whose Garmin profile is in ``zone``."""
-    client = Mock()
-    client.now.side_effect = lambda: datetime.datetime.now(ZoneInfo(zone))
-    return client
-
-
-def _without_profile():
-    """The library's fallback when the profile can't be read: the host's zone."""
-    client = Mock()
-    client.now.side_effect = lambda: datetime.datetime.now().astimezone()
-    return client
 
 
 @pytest.fixture
@@ -41,7 +26,7 @@ def utc_host(monkeypatch):
 
 @pytest.fixture
 def client():
-    client = _profile()
+    client = Mock()
     client.add_body_composition.return_value = {}
     client.set_blood_pressure.return_value = {}
     data_management.configure(client)
@@ -120,16 +105,15 @@ async def test_blood_pressure_library_sends_local_and_gmt_times(utc_host, monkey
 
 
 @pytest.mark.asyncio
-async def test_blood_pressure_without_timestamp_is_now_in_profile_zone(client, monkeypatch):
+async def test_blood_pressure_without_timestamp_defaults_to_utc(client, monkeypatch):
     monkeypatch.delenv("GARMIN_TZ", raising=False)
 
-    client.now.side_effect = _profile("Asia/Tokyo").now.side_effect
     before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     await _call(data_management, "set_blood_pressure", {"systolic": 120, "diastolic": 80, "pulse": 60})
     after = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
 
     sent = datetime.datetime.fromisoformat(client.set_blood_pressure.call_args.kwargs["timestamp"])
-    assert sent.utcoffset() == datetime.timedelta(hours=9)
+    assert sent.utcoffset() == datetime.timedelta(0)
     assert before <= sent <= after
 
 
@@ -164,7 +148,7 @@ def test_last_upload_time_has_an_offset(utc_host, monkeypatch):
 
 def test_offset_in_input_is_kept(utc_host, monkeypatch):
     monkeypatch.setenv("GARMIN_TZ", "America/Los_Angeles")
-    dt = resolve_local_time("2026-10-12T07:00:00+02:00", _profile(), keep_offset=True)
+    dt = resolve_local_time("2026-10-12T07:00:00+02:00")
     assert dt.utcoffset() == datetime.timedelta(hours=2)
     assert _fit_instant(dt.isoformat()) == datetime.datetime(
         2026, 10, 12, 5, 0, tzinfo=datetime.timezone.utc
@@ -179,10 +163,10 @@ def test_unzoned_input_and_fit_encoding_do_not_depend_on_host(host_zone, monkeyp
         time.tzset()
         try:
             expected = datetime.datetime(2026, 11, 2, 18, 36, tzinfo=datetime.timezone.utc)
-            dt = resolve_local_time("2026-11-02T18:36:00", _profile(), keep_offset=True)
+            dt = resolve_local_time("2026-11-02T18:36:00")
             assert dt == expected
             assert _fit_instant(dt.isoformat()) == expected
-            assert resolve_local_time("2026-11-02", _profile(), keep_offset=True) == datetime.datetime(
+            assert resolve_local_time("2026-11-02") == datetime.datetime(
                 2026, 11, 2, 12, tzinfo=datetime.timezone.utc
             )
         finally:
@@ -192,10 +176,10 @@ def test_unzoned_input_and_fit_encoding_do_not_depend_on_host(host_zone, monkeyp
 
 def test_zone_offsets_follow_seasons_and_explicit_offsets_override(monkeypatch):
     monkeypatch.setenv("GARMIN_TZ", "America/New_York")
-    assert resolve_local_time("2026-07-01T12:00", _profile(), keep_offset=True).utcoffset() == datetime.timedelta(hours=-4)
-    assert resolve_local_time("2026-11-02T18:36", _profile(), keep_offset=True).utcoffset() == datetime.timedelta(hours=-5)
-    assert resolve_local_time("2026-11-02T18:36:00Z", _profile(), keep_offset=True).utcoffset() == datetime.timedelta(0)
-    assert resolve_local_time("2026-11-02T18:36:00+02:00", _profile(), keep_offset=True).utcoffset() == datetime.timedelta(hours=2)
+    assert resolve_local_time("2026-07-01T12:00").utcoffset() == datetime.timedelta(hours=-4)
+    assert resolve_local_time("2026-11-02T18:36").utcoffset() == datetime.timedelta(hours=-5)
+    assert resolve_local_time("2026-11-02T18:36:00Z").utcoffset() == datetime.timedelta(0)
+    assert resolve_local_time("2026-11-02T18:36:00+02:00").utcoffset() == datetime.timedelta(hours=2)
 
 
 def test_dst_rollback_instants_stay_distinct(monkeypatch):
@@ -203,7 +187,7 @@ def test_dst_rollback_instants_stay_distinct(monkeypatch):
     monkeypatch.setenv("GARMIN_TZ", "America/Los_Angeles")
     for hour in (8, 9):
         instant = datetime.datetime(2026, 11, 1, hour, 30, tzinfo=datetime.timezone.utc)
-        dt = resolve_local_time(instant.isoformat(), _profile(), keep_offset=True)
+        dt = resolve_local_time(instant.isoformat())
         assert _fit_instant(dt.isoformat(timespec="seconds")) == instant
 
 
@@ -228,31 +212,18 @@ async def test_body_composition_never_writes_wrong_dst_occurrence(client, monkey
             time.tzset()
 
 
-@pytest.mark.asyncio
-async def test_unzoned_health_entries_use_the_profile_zone(utc_host, client):
-    """Regression: these two read unzoned times as UTC, unlike the weigh-ins."""
-    client.now.side_effect = _profile("America/New_York").now.side_effect
-
-    await _call(data_management, "add_body_composition", {"date": "2026-07-01", "weight": 70.0})
-    assert client.add_body_composition.call_args.args[0] == "2026-07-01T12:00:00-04:00"
-
-    reading = {"systolic": 120, "diastolic": 80, "pulse": 60}
-    await _call(data_management, "set_blood_pressure", {**reading, "timestamp": "2026-12-24T21:00"})
-    assert client.set_blood_pressure.call_args.kwargs["timestamp"] == "2026-12-24T21:00:00-05:00"
-
-    # An explicit offset is still sent as given, not moved to the profile's zone.
-    await _call(data_management, "set_blood_pressure", {**reading, "timestamp": "2026-12-24T21:00+02:00"})
-    assert client.set_blood_pressure.call_args.kwargs["timestamp"] == "2026-12-24T21:00:00+02:00"
-
-
 def test_host_fallback_uses_the_offset_of_the_given_date(monkeypatch):
     """Not today's offset, which is wrong on the other side of a DST change."""
+    monkeypatch.delenv("GARMIN_TZ", raising=False)
+    client = Mock()
+    # What garminconnect returns when it can't read the profile.
+    client.now.side_effect = lambda: datetime.datetime.now().astimezone()
     with monkeypatch.context() as host:
         host.setenv("TZ", "America/New_York")
         time.tzset()
         try:
             for value, hours in (("2026-07-01T12:00", -4), ("2026-12-01T12:00", -5)):
-                dt = resolve_local_time(value, _without_profile())
+                dt = resolve_local_time(value, client)
                 assert dt.utcoffset() == datetime.timedelta(hours=hours)
         finally:
             host.undo()
@@ -262,7 +233,7 @@ def test_host_fallback_uses_the_offset_of_the_given_date(monkeypatch):
 def test_bad_date_is_rejected(monkeypatch):
     monkeypatch.delenv("GARMIN_TZ", raising=False)
     with pytest.raises(ValueError, match="YYYY-MM-DD"):
-        resolve_local_time("10/12/2026", _profile(), keep_offset=True)
+        resolve_local_time("10/12/2026")
 
 
 @pytest.fixture
