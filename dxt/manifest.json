@@ -144,6 +144,10 @@
       "description": "Permanently delete an activity from Garmin Connect."
     },
     {
+      "name": "delete_blood_pressure",
+      "description": "Permanently delete one blood pressure reading."
+    },
+    {
       "name": "delete_calendar_event",
       "description": "Delete a race or other event from the Garmin Connect calendar"
     },

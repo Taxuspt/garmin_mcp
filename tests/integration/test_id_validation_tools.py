@@ -38,6 +38,8 @@ GUARDED = [
     ("set_perceived_effort", "activity_id", {"rpe": 5}),
     ("set_activity_feel", "activity_id", {"feel": 50}),
     ("set_activity_exercise_sets", "activity_id", {"sets": [{"category": "SQUAT"}]}),
+    ("delete_blood_pressure", "date", {"version": 1, "confirm": True}),
+    ("delete_blood_pressure", "date", {"confirm": False}),
     ("delete_custom_food", "food_id", {"confirm": True}),
     ("delete_custom_food", "food_id", {"confirm": False}),
     ("update_custom_food", "food_id", {"serving_id": "1", "food_name": "x", "calories": 1}),
@@ -78,6 +80,7 @@ NOT_ADDRESSES = {
     # accepts a date or a timestamp, parsed locally and written into a FIT body
     ("add_body_composition", "date"),
     ("add_hydration_data", "timestamp"),
+    ("add_weigh_in", "timestamp"),
     ("add_weigh_in", "unit_key"),
     ("add_weigh_in_with_timestamps", "date_timestamp"),
     ("add_weigh_in_with_timestamps", "gmt_timestamp"),
