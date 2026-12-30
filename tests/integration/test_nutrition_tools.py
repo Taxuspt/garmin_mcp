@@ -948,27 +948,26 @@ async def test_update_custom_food_partial_serving_override(app_with_nutrition, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("basis", [{}, {"serving_unit": "ML", "number_of_units": 250}])
 async def test_update_custom_food_refuses_without_existing_record(
-    app_with_nutrition, mock_garmin_client
+    app_with_nutrition, mock_garmin_client, basis
 ):
-    """No existing record found and no serving basis supplied: refuse the write.
+    """No stored record found: refuse, whatever the caller supplied.
 
-    Regression: the full-replace PUT used to go out anyway, wiping brand and
-    nutrients and resetting the serving to 100 G.
+    Regression: the full-replace PUT used to go out anyway, wiping whatever
+    the caller did not, or could not, pass.
     """
     mock_garmin_client.connectapi.return_value = {"customFoods": []}
 
     result = await app_with_nutrition.call_tool(
         "update_custom_food",
-        {
-            "food_id": "abc123",
-            "serving_id": "srv456",
-            "food_name": "Simple Food",
-            "calories": 100,
-        },
+        {"food_id": "abc123", "serving_id": "srv456", "food_name": "Simple Food",
+         "calories": 100, **basis},
     )
 
-    assert "could not read the current record for food_id abc123" in result[0][0].text
+    data = json.loads(result[0][0].text)
+    assert "could not read the current record for food_id abc123 (not found)" in data["message"]
+    assert data["write_committed"] is False
     mock_garmin_client.client.put.assert_not_called()
     # Searched by name, then fell back to the unfiltered list.
     searches = [c.kwargs["params"]["searchExpression"] for c in mock_garmin_client.connectapi.call_args_list]
@@ -976,45 +975,24 @@ async def test_update_custom_food_refuses_without_existing_record(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("basis", [{}, {"serving_unit": "ML", "number_of_units": 250}])
 async def test_update_custom_food_refuses_when_lookup_fails(
-    app_with_nutrition, mock_garmin_client
+    app_with_nutrition, mock_garmin_client, basis
 ):
     """A failed lookup is treated like a missing record, not as license to wipe it."""
     mock_garmin_client.connectapi.side_effect = Exception("lookup failed")
 
     result = await app_with_nutrition.call_tool(
         "update_custom_food",
-        {"food_id": "abc123", "serving_id": "srv456", "food_name": "Simple Food", "calories": 100},
+        {"food_id": "abc123", "serving_id": "srv456", "food_name": "Simple Food",
+         "calories": 100, **basis},
     )
 
-    assert "could not read the current record" in result[0][0].text
+    data = json.loads(result[0][0].text)
+    assert "could not read the current record" in data["message"]
+    assert "lookup failed" in data["message"]
+    assert data["write_committed"] is False
     mock_garmin_client.client.put.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_update_custom_food_full_replace_without_existing_record(
-    app_with_nutrition, mock_garmin_client
-):
-    """With the serving basis supplied, a missing record is replaced in full."""
-    mock_garmin_client.connectapi.return_value = {"customFoods": []}
-    mock_garmin_client.client.put.return_value = {}
-
-    result = await app_with_nutrition.call_tool(
-        "update_custom_food",
-        {
-            "food_id": "abc123",
-            "serving_id": "srv456",
-            "food_name": "Simple Food",
-            "calories": 100,
-            "serving_unit": "ML",
-            "number_of_units": 250,
-        },
-    )
-
-    assert "Custom food updated" in result[0][0].text
-    nc = mock_garmin_client.client.put.call_args[1]["json"]["nutritionContents"][0]
-    assert nc["servingUnit"] == "ML"
-    assert nc["numberOfUnits"] == "250"
 
 
 def _custom_food_catalog(*foods):
@@ -1097,7 +1075,107 @@ async def test_update_custom_food_finds_record_beyond_first_page(
 
     payload = mock_garmin_client.client.put.call_args[1]["json"]
     assert payload["foodMetaData"]["brandName"] == "Acme"
-    assert payload["nutritionContents"][0]["fat"] == "3"
+    # The stored serving has no unit or size, and none is made up for it.
+    assert payload["nutritionContents"] == [{"servingId": "srv456", "calories": "90", "fat": "3"}]
+
+
+MULTI_SERVING_FOOD = {
+    "foodMetaData": {
+        "foodId": "abc123",
+        "foodName": "Vollkornbrot",
+        "foodType": "BRAND",
+        "source": "GARMIN",
+        "regionCode": "DE",
+        "languageCode": "de",
+        "brandName": "Bäckerei",
+        "imageUrl": "https://example.com/brot.png",
+    },
+    "nutritionContents": [
+        {
+            "servingId": "s1", "servingUnit": "G", "numberOfUnits": 100,
+            "calories": 200, "carbs": 10, "addedSugars": 1.5, "vitaminC": 4,
+        },
+        {
+            "servingId": "s2", "servingUnit": "OZ", "numberOfUnits": 1,
+            "calories": 57, "carbs": 3, "addedSugars": 0.4, "fat": None,
+        },
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_update_custom_food_changes_only_the_requested_serving(
+    app_with_nutrition, mock_garmin_client
+):
+    """The PUT replaces the record, so it must carry everything not updated.
+
+    Regression: values came from the first serving whatever serving_id said,
+    other servings and unknown nutrients were dropped, and the food became a
+    GENERIC US/en one.
+    """
+    stored = deepcopy(MULTI_SERVING_FOOD)
+    mock_garmin_client.connectapi.return_value = {"customFoods": [stored]}
+    mock_garmin_client.client.put.return_value = {}
+
+    await app_with_nutrition.call_tool(
+        "update_custom_food",
+        {"food_id": "abc123", "serving_id": "s2", "food_name": "Vollkornbrot", "calories": 60},
+    )
+
+    payload = mock_garmin_client.client.put.call_args[1]["json"]
+    assert payload == {
+        "foodMetaData": MULTI_SERVING_FOOD["foodMetaData"],
+        "nutritionContents": [
+            {
+                "servingId": "s1", "servingUnit": "G", "numberOfUnits": "100",
+                "calories": "200", "carbs": "10", "addedSugars": 1.5, "vitaminC": 4,
+            },
+            {
+                "servingId": "s2", "servingUnit": "OZ", "numberOfUnits": "1",
+                "calories": "60", "carbs": "3", "addedSugars": 0.4,
+            },
+        ],
+    }
+    assert stored == MULTI_SERVING_FOOD
+
+
+@pytest.mark.asyncio
+async def test_update_custom_food_matches_numeric_serving_id(
+    app_with_nutrition, mock_garmin_client
+):
+    stored = deepcopy(MULTI_SERVING_FOOD)
+    stored["nutritionContents"][1]["servingId"] = 222
+    mock_garmin_client.connectapi.return_value = {"customFoods": [stored]}
+    mock_garmin_client.client.put.return_value = {}
+
+    await app_with_nutrition.call_tool(
+        "update_custom_food",
+        {"food_id": "abc123", "serving_id": "222", "food_name": "Vollkornbrot", "calories": 60},
+    )
+
+    contents = mock_garmin_client.client.put.call_args[1]["json"]["nutritionContents"]
+    assert [(s["servingId"], s["calories"]) for s in contents] == [("s1", "200"), (222, "60")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("basis", [{}, {"serving_unit": "G", "number_of_units": 100}])
+async def test_update_custom_food_refuses_unknown_serving(
+    app_with_nutrition, mock_garmin_client, basis
+):
+    """A wrong serving_id must not overwrite, or add to, the stored servings."""
+    mock_garmin_client.connectapi.return_value = {
+        "customFoods": [deepcopy(MULTI_SERVING_FOOD)]
+    }
+
+    result = await app_with_nutrition.call_tool(
+        "update_custom_food",
+        {"food_id": "abc123", "serving_id": "s9", "food_name": "x", "calories": 60, **basis},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert "no serving with serving_id s9 (its servings: s1, s2)" in data["message"]
+    assert data["write_committed"] is False
+    mock_garmin_client.client.put.assert_not_called()
 
 
 MOCK_MEALS = {
