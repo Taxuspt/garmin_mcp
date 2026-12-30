@@ -1318,3 +1318,224 @@ async def test_menstrual_calendar_deduplicates_cycles_crossing_chunk_seam(
 
     assert json.loads(result[0][0].text) == wrap([before, spanning, after])
     assert mock_garmin_client.get_menstrual_calendar_data.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_push_course_to_device_queues_course_message(app_with_devices, mock_garmin_client):
+    """The course is queued as the Course Creator's "Send to Device" does"""
+    mock_garmin_client.get_devices.return_value = [
+        {"deviceId": 3456789012, "productDisplayName": "fenix 8", "courseCapable": True, "courseFileType": "FIT"}
+    ]
+    mock_garmin_client.client.connectapi.return_value = {"courseId": 77, "courseName": "Old Town"}
+    mock_garmin_client.client.post.return_value = Mock(status_code=200)
+
+    result = await app_with_devices.call_tool(
+        "push_course_to_device", {"course_id": 77, "device_id": 3456789012}
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "success"
+    assert data["course_name"] == "Old Town"
+    args, kwargs = mock_garmin_client.client.post.call_args
+    assert args == ("connectapi", "device-service/devicemessage/messages")
+    assert kwargs["json"] == [{
+        "deviceId": 3456789012,
+        "messageUrl": "course-service/course/fit/77/3456789012?elevation=true",
+        "messageType": "courses",
+        "groupName": None,
+        "messageName": "Old Town",
+        "priority": 0,
+        "fileType": "FIT",
+        "metaDataId": 77,
+    }]
+
+
+_SCALE = {"deviceId": 1, "productDisplayName": "Index S2 Smart Scale", "courseCapable": False}
+_WATCH = {"deviceId": 2, "productDisplayName": "fenix 8", "courseCapable": True}
+_EDGE = {"deviceId": 3, "productDisplayName": "Edge 540", "courseCapable": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "devices, last_used, chosen",
+    [
+        ([_WATCH, _EDGE], 3, 3),  # the most recently used one
+        ([_SCALE, _WATCH], 1, 2),  # a scale synced last; only the watch takes courses
+    ],
+)
+async def test_push_course_to_device_default_device(
+    app_with_devices, mock_garmin_client, devices, last_used, chosen
+):
+    mock_garmin_client.get_devices.return_value = devices
+    mock_garmin_client.get_device_last_used.return_value = {"userDeviceId": last_used}
+    mock_garmin_client.client.connectapi.return_value = {"courseName": "Loop"}
+
+    result = await app_with_devices.call_tool("push_course_to_device", {"course_id": 5})
+
+    assert json.loads(result[0][0].text)["device_id"] == chosen
+    message = mock_garmin_client.client.post.call_args.kwargs["json"][0]
+    assert message["deviceId"] == chosen
+    assert message["fileType"] == "FIT"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "devices, expected",
+    [
+        ([_SCALE], "no device that supports courses"),
+        ([_SCALE, _WATCH, _EDGE], "pass device_id: fenix 8 (2), Edge 540 (3)"),
+    ],
+)
+async def test_push_course_to_device_without_a_clear_default(
+    app_with_devices, mock_garmin_client, devices, expected
+):
+    mock_garmin_client.get_devices.return_value = devices
+    mock_garmin_client.get_device_last_used.return_value = {"userDeviceId": 1}
+
+    result = await app_with_devices.call_tool("push_course_to_device", {"course_id": 5})
+
+    assert expected in json.loads(result[0][0].text)["message"]
+    mock_garmin_client.client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_push_course_to_device_refuses_device_without_courses(app_with_devices, mock_garmin_client):
+    mock_garmin_client.get_devices.return_value = [
+        {"deviceId": 1, "productDisplayName": "Index S2 Smart Scale", "courseCapable": False}
+    ]
+
+    result = await app_with_devices.call_tool("push_course_to_device", {"course_id": 5, "device_id": 1})
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "error"
+    assert "does not support courses" in data["message"]
+    mock_garmin_client.client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_push_course_to_device_refuses_unknown_device(app_with_devices, mock_garmin_client):
+    mock_garmin_client.get_devices.return_value = [{"deviceId": 1, "courseCapable": True}]
+
+    result = await app_with_devices.call_tool("push_course_to_device", {"course_id": 5, "device_id": 2})
+
+    data = json.loads(result[0][0].text)
+    assert "no device with ID 2" in data["message"]
+    assert data["write_committed"] is False
+    mock_garmin_client.client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure, committed",
+    [
+        (GarminConnectConnectionError("API Error 404"), False),
+        (GarminConnectConnectionError("API Error 503"), "unknown"),
+        (TimeoutError("did not return"), "unknown"),
+    ],
+)
+async def test_push_course_to_device_error(
+    app_with_devices, mock_garmin_client, failure, committed
+):
+    mock_garmin_client.get_devices.return_value = [{"deviceId": 2, "courseCapable": True}]
+    mock_garmin_client.client.connectapi.return_value = {"courseName": "Loop"}
+    mock_garmin_client.client.post.side_effect = failure
+
+    result = await app_with_devices.call_tool("push_course_to_device", {"course_id": 5, "device_id": 2})
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "error"
+    assert str(failure) in data["message"]
+    assert data["write_committed"] == committed
+    if committed == "unknown":
+        assert "get_device_message_queue" in data["hint"]
+
+
+_QUEUE = {
+    "numOfMessages": 2,
+    "messages": [
+        {
+            "messageId": 901,
+            "deviceId": 3456789012,
+            "messageType": "courses",
+            "metaData": {"messageName": "Old Town", "deviceName": "fenix 8", "fileType": "FIT", "metaDataId": 77},
+        },
+        {
+            "messageId": 902,
+            "deviceId": 1111,
+            "messageType": "workouts",
+            "metaData": {"messageName": "Easy Run", "deviceName": "Edge 540", "fileType": "FIT", "metaDataId": 5},
+        },
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_get_device_message_queue_lists_pending(app_with_devices, mock_garmin_client):
+    mock_garmin_client.client.connectapi.return_value = _QUEUE
+
+    result = await app_with_devices.call_tool("get_device_message_queue", {"device_id": 3456789012})
+
+    data = json.loads(result[0][0].text)
+    assert data["pending_count"] == 1
+    assert data["pending"][0] == {
+        "message_id": 901,
+        "device_id": 3456789012,
+        "device_name": "fenix 8",
+        "type": "courses",
+        "name": "Old Town",
+        "file_type": "FIT",
+        "item_id": 77,
+    }
+    mock_garmin_client.client.connectapi.assert_called_with("/device-service/devicemessage/messages")
+
+
+@pytest.mark.asyncio
+async def test_get_device_message_queue_empty(app_with_devices, mock_garmin_client):
+    mock_garmin_client.client.connectapi.return_value = {"numOfMessages": 0, "messages": []}
+
+    result = await app_with_devices.call_tool("get_device_message_queue", {})
+
+    data = json.loads(result[0][0].text)
+    assert data["pending_count"] == 0
+    assert "reached the device" in data["message"]
+
+
+@pytest.mark.asyncio
+async def test_remove_device_message_preview_then_delete(app_with_devices, mock_garmin_client):
+    mock_garmin_client.client.connectapi.return_value = _QUEUE
+
+    preview = json.loads((await app_with_devices.call_tool("remove_device_message", {"message_id": 901}))[0][0].text)
+    assert preview["status"] == "needs_confirmation"
+    assert preview["item"]["name"] == "Old Town"
+    mock_garmin_client.client.delete.assert_not_called()
+
+    done = json.loads(
+        (await app_with_devices.call_tool("remove_device_message", {"message_id": 901, "confirm": True}))[0][0].text
+    )
+    assert done["status"] == "success"
+    mock_garmin_client.client.delete.assert_called_once_with(
+        "connectapi", "/device-service/devicemessage/message/901"
+    )
+
+
+@pytest.mark.asyncio
+async def test_remove_device_message_keeps_garmins_own_items(app_with_devices, mock_garmin_client):
+    mock_garmin_client.client.connectapi.return_value = {
+        "messages": [{"messageId": 903, "deviceId": 1, "messageType": "settings-change"}]
+    }
+
+    result = await app_with_devices.call_tool("remove_device_message", {"message_id": 903, "confirm": True})
+
+    data = json.loads(result[0][0].text)
+    assert "only workouts and courses can be removed" in data["message"]
+    mock_garmin_client.client.delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_remove_device_message_not_queued(app_with_devices, mock_garmin_client):
+    mock_garmin_client.client.connectapi.return_value = _QUEUE
+
+    result = await app_with_devices.call_tool("remove_device_message", {"message_id": 999, "confirm": True})
+
+    assert json.loads(result[0][0].text)["status"] == "not_found"
+    mock_garmin_client.client.delete.assert_not_called()

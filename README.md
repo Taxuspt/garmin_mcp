@@ -25,13 +25,13 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server registers **185 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
+This MCP server registers **188 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
 
 - ✅ Activity Management (23 tools) - includes write tools for type, description, event type, perceived effort, feel, and exercise sets
 - ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools and a compact lifestyle log over a date range
 - ✅ Training & Performance (20 tools) - includes CTL/ATL/TSB, HRV, VO2 max, respiration trends, and power zones / FTP updates
 - ✅ Workouts (22 tools) - includes editing, copying, rescheduling and validating workouts, and scheduling Garmin's training plans
-- ✅ Devices (7 tools) - includes sending a workout to a device
+- ✅ Devices (10 tools) - includes sending a workout or a course to a device and checking or clearing what is waiting to sync
 - ✅ Gear Management (3 tools)
 - ✅ Weight Tracking (5 tools)
 - ✅ Challenges & Badges (9 tools)
@@ -161,7 +161,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 185 tools by default, which is a lot of context for an
+This server registers 188 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -182,7 +182,7 @@ stops the server at startup with the list of known profiles.
 |---|---:|---|
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 61 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends, jet lag |
-| `activities` | 43 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
+| `activities` | 46 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
 | `workouts` | 42 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
 | `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |

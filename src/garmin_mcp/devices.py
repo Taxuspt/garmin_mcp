@@ -7,6 +7,7 @@ import datetime
 from typing import Any, Dict, List, Optional, Union
 
 from garmin_mcp.local_time import format_epoch_ms
+from garmin_mcp.write_errors import WriteTracker
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -16,6 +17,34 @@ def configure(client):
     """Configure the module with the Garmin client instance"""
     global garmin_client
     garmin_client = client
+
+
+# Queue items the user sent; the rest, such as settings changes and software
+# updates, are Garmin's own.
+_USER_MESSAGE_TYPES = {"courses", "workouts"}
+
+
+def _device_name(device: Dict[str, Any]) -> str:
+    return f"{device.get('productDisplayName') or 'device'} ({device.get('deviceId')})"
+
+
+def _default_course_device(devices: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The device to send a course to when the user named none.
+
+    The most recently used device can be a scale, so it only counts when it
+    takes courses.
+    """
+    capable = [d for d in devices if d.get("courseCapable") and d.get("deviceId")]
+    if not capable:
+        raise ValueError("no device that supports courses was found; see get_devices")
+    if len(capable) == 1:
+        return capable[0]
+    last_used = (garmin_client.get_device_last_used() or {}).get("userDeviceId")
+    for device in capable:
+        if device["deviceId"] == last_used:
+            return device
+    names = ", ".join(_device_name(d) for d in capable)
+    raise ValueError(f"several devices support courses, pass device_id: {names}")
 
 
 def register_tools(app):
@@ -436,5 +465,198 @@ def register_tools(app):
                 "device_id": device_id,
                 "message": f"Failed to push workout: {str(e)}",
             }, indent=2)
+
+    @app.tool()
+    async def push_course_to_device(
+        course_id: int, device_id: Optional[int] = None
+    ) -> str:
+        """Send a course to a Garmin device
+
+        Queues the course in Garmin Connect's device message queue, the same
+        as "Send to Device" on a course in Garmin Connect. The watch picks it
+        up at its next sync with Garmin Connect (phone app or Wi-Fi), so it
+        does not appear on the watch immediately. The course goes with its
+        elevation and course points.
+
+        Each call queues another copy, so do not push the same course twice.
+
+        Args:
+            course_id: ID of the course to send (from get_courses or upload_course)
+            device_id: Device ID from get_devices (optional; defaults to the
+                most recently used device if it takes courses, or else to the
+                only one that does)
+        """
+        tracker = WriteTracker(
+            "push_course_to_device",
+            "Error pushing course",
+            check_with="get_device_message_queue",
+        )
+        try:
+            # The device says whether it takes courses and in which format.
+            devices = garmin_client.get_devices() or []
+            if device_id is None:
+                device = _default_course_device(devices)
+                device_id = device["deviceId"]
+            else:
+                device = next(
+                    (d for d in devices if str(d.get("deviceId")) == str(device_id)), None
+                )
+                if device is None:
+                    raise ValueError(f"no device with ID {device_id}; see get_devices")
+                if not device.get("courseCapable"):
+                    raise ValueError(f"{_device_name(device)} does not support courses")
+            file_type = device.get("courseFileType") or "FIT"
+
+            # Garmin's message queue shows this name on the device.
+            course = garmin_client.client.connectapi(
+                f"/course-service/course/{course_id}"
+            ) or {}
+            course_name = course.get("courseName") or f"Course {course_id}"
+
+            payload = [{
+                "deviceId": device_id,
+                "messageUrl": (
+                    f"course-service/course/{file_type.lower()}/{course_id}/"
+                    f"{device_id}?elevation=true"
+                ),
+                "messageType": "courses",
+                "groupName": None,
+                "messageName": course_name,
+                "priority": 0,
+                "fileType": file_type,
+                "metaDataId": course_id,
+            }]
+            tracker.sending()
+            garmin_client.client.post(
+                "connectapi", "device-service/devicemessage/messages", json=payload
+            )
+            tracker.committed()
+            return json.dumps({
+                "status": "success",
+                "course_id": course_id,
+                "course_name": course_name,
+                "device_id": device_id,
+                "message": (
+                    f"Queued course {course_id} for device {device_id}; "
+                    "it arrives on the device at its next sync"
+                ),
+            }, indent=2)
+        except Exception as e:
+            return tracker.error(e)
+
+    @app.tool()
+    async def get_device_message_queue(device_id: Optional[int] = None) -> str:
+        """List what Garmin Connect is waiting to send to your devices
+
+        Workouts and courses sent with push_workout_to_device or
+        push_course_to_device (or "Send to Device" in the apps) wait here
+        until the device next syncs; an item that is gone has reached the
+        device. Garmin's own items, such as settings changes and software
+        updates, are listed too.
+
+        Args:
+            device_id: Only list items for this device (optional)
+        """
+        try:
+            data = garmin_client.client.connectapi(
+                "/device-service/devicemessage/messages"
+            ) or {}
+            items = []
+            for message in data.get("messages") or []:
+                if device_id is not None and message.get("deviceId") != device_id:
+                    continue
+                meta = message.get("metaData") or {}
+                items.append({
+                    "message_id": message.get("messageId"),
+                    "device_id": message.get("deviceId"),
+                    "device_name": message.get("deviceName") or meta.get("deviceName"),
+                    "type": message.get("messageType"),
+                    "name": meta.get("messageName"),
+                    "file_type": meta.get("fileType"),
+                    "item_id": meta.get("metaDataId"),
+                })
+            return json.dumps(
+                {
+                    "pending_count": len(items),
+                    "pending": items,
+                    "message": (
+                        "Nothing is waiting; everything sent has reached the device."
+                        if not items
+                        else "These arrive on the device at its next sync."
+                    ),
+                },
+                indent=2,
+            )
+        except Exception as e:
+            return f"Error retrieving device message queue: {str(e)}"
+
+    @app.tool()
+    async def remove_device_message(message_id: int, confirm: bool = False) -> str:
+        """Take a workout or course off the queue before it reaches the device
+
+        Use it to cancel a push sent twice or by mistake. Garmin's own items,
+        such as settings changes, cannot be removed. Items that already
+        reached the device are no longer in the queue and cannot be pulled
+        back this way. Call once with confirm=false (the default) to preview,
+        then again with confirm=true to remove it.
+
+        Args:
+            message_id: ID of the queued item (from get_device_message_queue)
+            confirm: Must be true to actually remove. Default false returns a preview.
+        """
+        tracker = WriteTracker(
+            "remove_device_message",
+            "Error removing device message",
+            check_with="get_device_message_queue",
+        )
+        try:
+            data = garmin_client.client.connectapi(
+                "/device-service/devicemessage/messages"
+            ) or {}
+            message = next(
+                (m for m in data.get("messages") or [] if m.get("messageId") == message_id),
+                None,
+            )
+            if message is None:
+                return json.dumps({
+                    "status": "not_found",
+                    "message_id": message_id,
+                    "message": (
+                        "No queued item with this ID; it may already have "
+                        "reached the device."
+                    ),
+                }, indent=2)
+            meta = message.get("metaData") or {}
+            preview = {
+                "message_id": message_id,
+                "device_id": message.get("deviceId"),
+                "device_name": message.get("deviceName") or meta.get("deviceName"),
+                "type": message.get("messageType"),
+                "name": meta.get("messageName"),
+            }
+            if message.get("messageType") not in _USER_MESSAGE_TYPES:
+                raise ValueError(
+                    f"item {message_id} is a {message.get('messageType')!r} item of Garmin's "
+                    "own; only workouts and courses can be removed"
+                )
+            if not confirm:
+                return json.dumps({
+                    "status": "needs_confirmation",
+                    "item": preview,
+                    "message": "Call again with confirm=true to take this off the queue.",
+                }, indent=2)
+
+            tracker.sending()
+            garmin_client.client.delete(
+                "connectapi", f"/device-service/devicemessage/message/{message_id}"
+            )
+            tracker.committed()
+            return json.dumps({
+                "status": "success",
+                "item": preview,
+                "message": f"Removed {preview['name']!r} from the queue",
+            }, indent=2)
+        except Exception as e:
+            return tracker.error(e)
 
     return app
