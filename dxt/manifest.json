@@ -148,6 +148,10 @@
       "description": "Permanently delete an activity from Garmin Connect."
     },
     {
+      "name": "delete_blood_pressure",
+      "description": "Permanently delete one blood pressure reading."
+    },
+    {
       "name": "delete_calendar_event",
       "description": "Delete a race or other event from the Garmin Connect calendar"
     },
@@ -766,6 +770,10 @@
     {
       "name": "set_perceived_effort",
       "description": "Set the perceived effort (RPE) for an activity."
+    },
+    {
+      "name": "set_pool_swim_length_count",
+      "description": "Set the active length count and derived distance of a pool swim."
     },
     {
       "name": "set_power_zones",
