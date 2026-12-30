@@ -37,6 +37,7 @@ GUARDED = [
     ("set_activity_event_type", "activity_id", {"event_type": "race"}),
     ("set_perceived_effort", "activity_id", {"rpe": 5}),
     ("set_activity_feel", "activity_id", {"feel": 50}),
+    ("set_pool_swim_length_count", "activity_id", {"active_lengths": 40}),
     ("set_activity_exercise_sets", "activity_id", {"sets": [{"category": "SQUAT"}]}),
     ("delete_blood_pressure", "date", {"version": 1, "confirm": True}),
     ("delete_blood_pressure", "date", {"confirm": False}),

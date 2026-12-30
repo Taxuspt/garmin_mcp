@@ -10,7 +10,7 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 - List recent activities with pagination support
 - Get detailed activity information
-- Edit activities: name, type, description/notes, event type, perceived effort (RPE), feel, and strength exercise sets
+- Edit activities: name, type, description/notes, event type, perceived effort (RPE), feel, pool-swim length count, and strength exercise sets
 - Access health metrics (steps, heart rate, sleep, stress, respiration)
 - View body composition data
 - Track training status and readiness
@@ -25,9 +25,9 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server registers **186 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
+This MCP server registers **187 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
 
-- ✅ Activity Management (23 tools) - includes write tools for type, description, event type, perceived effort, feel, and exercise sets
+- ✅ Activity Management (24 tools) - includes write tools for type, description, event type, perceived effort, feel, pool-swim length count, and exercise sets
 - ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools and a compact lifestyle log over a date range
 - ✅ Training & Performance (20 tools) - includes CTL/ATL/TSB, HRV, VO2 max, respiration trends, and power zones / FTP updates
 - ✅ Workouts (22 tools) - includes editing, copying, rescheduling and validating workouts, and scheduling Garmin's training plans
@@ -112,6 +112,34 @@ Two tools let you download a raw activity file to disk:
 
 **First-run behavior:** if no directory is configured, `download_activity_file` returns `status: "needs_setup"`. The assistant will ask where you want to save files (suggesting the current directory as default), call `set_fit_download_dir` to persist your choice, and then retry the download automatically.
 
+### Set Pool-Swim Length Count
+
+`set_pool_swim_length_count(activity_id, active_lengths, confirm=false)` sets a pool
+swim's active-length count and derived distance together. It preserves the effective pool
+length already stored by Garmin.
+
+One use case is fixing an incorrect watch-detected lap count: a 1,025 m activity with 41
+lengths in a 25 m pool becomes 1,000 m when the count is set to 40 lengths.
+
+The first call returns a preview and does not write. Repeat it with `confirm: true` after
+checking the current count, target count, pool length, target distance, and the current
+and new average pace (per 100 m, or per 100 yd in a yard pool). `garmin_stored_pace` comes
+from Garmin's own average speed, which the tool does not write. The tool
+updates Garmin Connect's activity summary through its private web API; the originally
+uploaded FIT file and its individual length records remain unchanged.
+
+After writing, the tool reads the activity back and reports `success: true` only if the
+saved count and distance match the request. Otherwise it returns `success: false` and
+`verified: false`, with the saved values or the read-back error.
+
+```json
+{
+  "activity_id": 25195865154,
+  "active_lengths": 40,
+  "confirm": true
+}
+```
+
 ### Strength Exercise Sets
 
 `set_activity_exercise_sets(activity_id, sets)` writes structured sets onto a recorded
@@ -162,7 +190,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 186 tools by default, which is a lot of context for an
+This server registers 187 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -183,7 +211,7 @@ stops the server at startup with the list of known profiles.
 |---|---:|---|
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 62 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends, jet lag |
-| `activities` | 43 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
+| `activities` | 44 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
 | `workouts` | 42 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
 | `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |
