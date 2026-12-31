@@ -1,6 +1,9 @@
 """Startup smoke tests for the packaged MCP server."""
 
 import asyncio
+import io
+import sys
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import garmin_mcp
@@ -46,6 +49,24 @@ def test_main_registers_tools_and_starts_stdio(monkeypatch):
     assert tools["delete_workout"].annotations.destructiveHint is True
     assert tools["schedule_workout"].annotations.idempotentHint is True
     assert tools["set_fit_download_dir"].annotations.openWorldHint is False
+
+
+def test_main_keeps_the_original_stdout_stream_on_windows(monkeypatch):
+    """A second wrapper on the same buffer closes it when garbage collected."""
+    buffer = io.BytesIO()
+    stdout = io.TextIOWrapper(buffer, encoding="utf-8", newline="\r\n")
+    fake_sys = SimpleNamespace(
+        platform="win32", stdout=stdout, stderr=sys.stderr, exit=sys.exit
+    )
+    monkeypatch.setattr(garmin_mcp, "sys", fake_sys)
+    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
+    monkeypatch.setattr(FastMCP, "run", lambda _self, **_kwargs: None)
+
+    garmin_mcp.main()
+
+    assert fake_sys.stdout._real_stream is stdout
+    print("{}", file=fake_sys.stdout, flush=True)
+    assert buffer.getvalue() == b"{}\n"
 
 
 def test_main_rejects_malformed_allowlist_before_garmin_initialization(

@@ -12,6 +12,7 @@ import pytest
 from unittest.mock import Mock, patch, MagicMock
 from fitparse.profile import MESSAGE_TYPES
 from fitparse.records import DataMessage, FieldData
+from garminconnect import GarminConnectConnectionError
 from mcp.server.fastmcp import FastMCP
 
 from garmin_mcp import activity_analysis
@@ -71,6 +72,12 @@ def _make_generic_fit_message(name, fields, global_message_number=None):
         field.field_def = Mock(def_num=definition_number)
         if field_name == "category":
             field.type = activity_analysis.FIT_FIELD_TYPES["exercise_category"]
+        elif field_name in ("timestamp", "local_timestamp"):
+            # fitparse decodes both as naive datetimes; only the type says
+            # which is UTC (date_time) and which is watch-local.
+            field.type = activity_analysis.FIT_FIELD_TYPES[
+                "date_time" if field_name == "timestamp" else "local_date_time"
+            ]
         else:
             del field.type
         del field.raw_value
@@ -664,7 +671,7 @@ async def test_get_activity_fit_messages_selects_fields_by_alias(
             },
         )
         assert json.loads(text)["messages"][0]["fields"] == {
-            "timestamp": "2026-10-26T13:41:50",
+            "timestamp": "2026-10-26T13:41:50+00:00",
             "strap_heart_rate": 151,
         }
 
@@ -699,18 +706,18 @@ async def test_get_activity_fit_messages_compact_selected_fields(
     }
     assert [m["fields"] for m in data["messages"]] == [
         {
-            "timestamp": "2026-10-26T13:41:50",
+            "timestamp": "2026-10-26T13:41:50+00:00",
             "heart_rate": 151,
             "enhanced_respiration_rate": 34.12,
             "strap_heart_rate": 151,
         },
         {
-            "timestamp": "2026-10-26T13:41:51",
+            "timestamp": "2026-10-26T13:41:51+00:00",
             "heart_rate": 152,
             "enhanced_respiration_rate": 33.98,
             "strap_heart_rate": 152,
         },
-        {"timestamp": "2026-10-26T13:41:52", "heart_rate": 152},
+        {"timestamp": "2026-10-26T13:41:52+00:00", "heart_rate": 152},
     ]
 
 
@@ -737,9 +744,9 @@ async def test_get_activity_fit_messages_columnar_pads_missing_values(
         "record": {
             "message_index": [0, 1, 2],
             "timestamp": [
-                "2026-10-26T13:41:50",
-                "2026-10-26T13:41:51",
-                "2026-10-26T13:41:52",
+                "2026-10-26T13:41:50+00:00",
+                "2026-10-26T13:41:51+00:00",
+                "2026-10-26T13:41:52+00:00",
             ],
             "heart_rate": [151, 152, 152],
             "enhanced_respiration_rate": [34.12, 33.98, None],
@@ -998,6 +1005,8 @@ async def test_get_activity_fit_messages_device_summary_counts_reconnects(
     # The closing burst is not a connect.
     secondary = sensors[(83951642, "bluetooth_low_energy")]
     assert secondary["connects"] == 1 and secondary["present_at_end"] is True
+    # BLE device_type 1 is the FIT SDK's ble_device_type heart_rate.
+    assert secondary["sensor_type"] == "heart_rate"
     assert data["creator"]["product_name"] == "fenix 8"
     assert data["heart_rate"] == {
         "records": 3,
@@ -1059,6 +1068,57 @@ async def test_get_activity_fit_messages_device_summary_merges_sensor_streams(
     assert strap["first_seen_local"] == "2026-11-01T12:23:58-05:00"
     assert strap["last_seen_gmt"] == "2026-11-01T17:28:59+00:00"
     assert strap["last_seen_local"] == "2026-11-01T12:28:59-05:00"
+
+
+@pytest.mark.asyncio
+async def test_get_activity_fit_messages_device_summary_notes_device_indexes(
+    app_with_activity_analysis, mock_garmin_client
+):
+    """One serial on two BLE device indexes is one row with a note."""
+    mock_garmin_client.download_activity.return_value = b"\x00" * 20
+    # Shaped like activity 24904616471 (2026-10-30): HRM 600 83951642 on 4 and 5.
+    messages = [
+        _make_creator_device_info(ts="2026-10-30T12:37:00"),
+        _make_sensor_device_info("2026-10-30T12:37:00", 3, "bluetooth_low_energy", 3611680303, battery=86),
+        _make_sensor_device_info("2026-10-30T12:37:00", 4, "bluetooth_low_energy", 83951642, battery=86),
+        _make_sensor_device_info("2026-10-30T12:37:00", 5, "bluetooth_low_energy", 83951642, battery=86),
+    ]
+
+    text = await _call_fit_messages(
+        app_with_activity_analysis, messages, {"output_format": "device_summary"}
+    )
+
+    data = json.loads(text)
+    rows = {s["serial_number"]: s for s in data["sensors"]}
+    assert rows[83951642]["device_indexes"] == [4, 5]
+    assert rows[83951642]["sensor_type"] == "heart_rate"
+    assert (
+        "Serial 83951642 reports on device indexes 4, 5 "
+        "(bluetooth_low_energy/heart_rate)." in data["notes"]
+    )
+    assert not any("3611680303 reports on device" in n for n in data["notes"])
+
+
+@pytest.mark.asyncio
+async def test_get_activity_fit_messages_labels_utc_timestamps_only(
+    app_with_activity_analysis, mock_garmin_client
+):
+    """timestamp is UTC and says so; local_timestamp is watch wall time."""
+    mock_garmin_client.download_activity.return_value = b"\x00" * 20
+    messages = [
+        _make_generic_fit_message("activity", [
+            (253, "timestamp", datetime.datetime(2026, 10, 30, 12, 37), None),
+            (5, "local_timestamp", datetime.datetime(2026, 10, 30, 8, 37), None),
+        ]),
+    ]
+
+    text = await _call_fit_messages(
+        app_with_activity_analysis, messages, {"output_format": "columnar"}
+    )
+
+    columns = json.loads(text)["columns"]["activity"]
+    assert columns["timestamp"] == ["2026-10-30T12:37:00+00:00"]
+    assert columns["local_timestamp"] == ["2026-10-30T08:37:00"]
 
 
 @pytest.mark.parametrize(
@@ -1974,6 +2034,71 @@ async def test_power_duration_curve_running_excludes_other_parent_ids(
     mock_garmin_client.download_activity.assert_not_called()
 
 
+def _recent_rides(count):
+    return [
+        {"activityId": i, "activityType": {"typeKey": "road_biking", "parentTypeId": 2}}
+        for i in range(1, count + 1)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "download,reason",
+    [
+        (GarminConnectConnectionError("Download error: API Error 429"), "API Error 429"),
+        (b"", "No FIT data returned"),
+    ],
+)
+async def test_power_duration_curve_reports_error_when_no_file_can_be_read(
+    app_with_activity_analysis, mock_garmin_client, download, reason
+):
+    """Failed or empty downloads are not reported as rides without power data."""
+    mock_garmin_client.get_activities.return_value = _recent_rides(3)
+    mock_garmin_client.download_activity.side_effect = [download] * 3
+
+    result = await app_with_activity_analysis.call_tool("get_power_duration_curve", {})
+
+    text = result[0][0].text
+    assert text.startswith("Error computing power duration curve")
+    assert reason in text
+
+
+@pytest.mark.asyncio
+async def test_power_duration_curve_mentions_unread_files_when_the_rest_lack_power(
+    app_with_activity_analysis, mock_garmin_client
+):
+    """A ride without power plus a failed download is only a partial answer."""
+    mock_garmin_client.get_activities.return_value = _recent_rides(2)
+    mock_garmin_client.download_activity.side_effect = [
+        b"ride", GarminConnectConnectionError("Download error: API Error 500")
+    ]
+
+    with patch("garmin_mcp.activity_analysis.fitparse") as mock_fp:
+        mock_fp.FitFile.side_effect = lambda _: _mock_power_fitfile(None)
+        result = await app_with_activity_analysis.call_tool("get_power_duration_curve", {})
+
+    text = result[0][0].text
+    assert text.startswith("No power data found across 1 activities.")
+    assert "1 more could not be read" in text
+    assert "API Error 500" in text
+
+
+@pytest.mark.asyncio
+async def test_power_duration_curve_counts_empty_downloads_as_skipped(
+    app_with_activity_analysis, mock_garmin_client
+):
+    mock_garmin_client.get_activities.return_value = _recent_rides(2)
+    mock_garmin_client.download_activity.side_effect = [b"ride", b""]
+
+    with patch("garmin_mcp.activity_analysis.fitparse") as mock_fp:
+        mock_fp.FitFile.side_effect = lambda _: _mock_power_fitfile(250)
+        result = await app_with_activity_analysis.call_tool("get_power_duration_curve", {})
+
+    data = json.loads(result[0][0].text)
+    assert data["activities_analyzed"] == 1
+    assert data["activities_skipped"] == 1
+
+
 # ---------------------------------------------------------------------------
 # Climb detection + VAM (unit tests)
 # ---------------------------------------------------------------------------
@@ -2442,6 +2567,55 @@ def test_grade_analysis_averages_handle_missing_zero_and_pauses():
         "avg_cadence_rpm": 67,
         "avg_hr_bpm": 117,
     }
+
+
+def _power_records(seconds, watts):
+    return [
+        _make_mock_fit_message("record", {
+            "timestamp": _RIDE_START + datetime.timedelta(seconds=t), "power": watts,
+        })
+        for t in seconds
+    ]
+
+
+def _timer_stop(second):
+    at = None if second is None else _RIDE_START + datetime.timedelta(seconds=second)
+    return _make_mock_fit_message("event", {
+        "event": "timer", "event_type": "stop_all", "timestamp": at,
+    })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("messages, lap_s", [
+    pytest.param(_power_records(range(30), 200) + _power_records(range(30, 60, 5), 300),
+                 60.0, id="uneven recording"),
+    pytest.param(_power_records(range(60), 200) + _power_records(range(360, 420), 300),
+                 420.0, id="long gap"),
+    # Some files have every event after the records.
+    pytest.param(_power_records(range(10), 200) + _power_records([*range(18, 27), 35], 300)
+                 + [_timer_stop(9), _timer_stop(27), _timer_stop(36)], 60.0, id="short timer pauses"),
+    pytest.param(_power_records([0], 200) + _power_records([5], 300) + [_timer_stop(None)],
+                 10.0, id="timer stop without a time"),
+    pytest.param(_power_records(range(10), 200) + _power_records(range(10, 16), None)
+                 + _power_records(range(16, 26), 300), 26.0, id="records without power"),
+    pytest.param(_power_records(range(10), 200)
+                 + [m for t in (10, 15, 18, 19) for w in (300, None) for m in _power_records([t], w)],
+                 20.0, id="power split from other fields"),
+    pytest.param(_power_records(range(20), 200) + _power_records([*range(20, 40), 47, 55], 300),
+                 40.0, id="last record held past the lap"),
+    pytest.param(_power_records([0, 1], 200) + _power_records([2, 3], 300),
+                 3.25, id="lap ends within a second"),
+])
+async def test_fit_lap_power_from_records_is_time_weighted(
+    app_with_activity_analysis, mock_garmin_client, messages, lap_s
+):
+    """200 W and 300 W weigh the same in every lap, however it was recorded."""
+    lap = _make_mock_fit_message("lap", {"start_time": _RIDE_START, "total_elapsed_time": lap_s})
+
+    data = await _call_fit_data(app_with_activity_analysis, mock_garmin_client, [*messages, lap])
+
+    assert data["laps"][0]["avg_power_w"] == 250
+    assert data["laps"][0]["max_power_w"] == 300
 
 
 @pytest.mark.asyncio

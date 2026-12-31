@@ -33,6 +33,7 @@ def fake_garmin(monkeypatch):
 
     def login(self, email, password, prompt_mfa=None, return_on_mfa=False):
         self._fake_token = f"fresh:{email}"
+        self.di_token = self._fake_token  # a real login always sets this
         return None, None
 
     def dump(self, path):

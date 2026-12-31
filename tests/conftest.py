@@ -3,14 +3,22 @@ Shared pytest fixtures for Garmin MCP testing
 """
 import pytest
 from unittest.mock import Mock
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from mcp.server.fastmcp import FastMCP
+
+
+@pytest.fixture(autouse=True)
+def no_garmin_tz(monkeypatch):
+    """Keep a GARMIN_TZ set on the developer's machine out of the tests."""
+    monkeypatch.delenv("GARMIN_TZ", raising=False)
 
 
 @pytest.fixture
 def mock_garmin_client():
     """Create a mock Garmin client with common methods stubbed"""
     client = Mock()
+    # garminconnect's now() is aware, in the Garmin profile's zone.
+    client.now = Mock(side_effect=lambda: datetime.now(timezone.utc))
 
     # Configure mock to have all the methods we need
     # By default, methods return None (can be overridden in tests)

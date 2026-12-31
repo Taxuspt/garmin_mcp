@@ -32,9 +32,11 @@ from garmin_mcp import workouts
 from garmin_mcp import workout_templates
 from garmin_mcp import data_management
 from garmin_mcp import womens_health
+from garmin_mcp import ecg
 from garmin_mcp import nutrition
 from garmin_mcp import workout_builders
 from garmin_mcp import courses
+from garmin_mcp import jet_lag
 from garmin_mcp import activity_analysis
 from garmin_mcp import calendar_events
 from garmin_mcp.tool_annotations import annotations_for
@@ -250,7 +252,8 @@ class _GarminProxy:
                 raise TimeoutError(
                     f"Garmin request '{name}' did not return within "
                     f"{self._timeout:g}s and was abandoned. This is usually a "
-                    f"transient stall on Garmin's side — please try again. "
+                    f"transient stall on Garmin's side. A read can simply be "
+                    f"tried again; for a change, first check whether it was saved. "
                     f"(Adjust with GARMIN_MCP_CALL_TIMEOUT, or set it to 0 to "
                     f"disable the limit.)"
                 )
@@ -440,7 +443,7 @@ def _parse_transport_config() -> tuple[str, str, int]:
     # Bind to loopback by default: the HTTP transport performs no authentication,
     # so a 0.0.0.0 default would expose full read/write access to the user's
     # Garmin account to the whole network. Opt in explicitly with GARMIN_MCP_HOST.
-    http_host = os.getenv("GARMIN_MCP_HOST", "127.0.0.1")
+    http_host = os.getenv("GARMIN_MCP_HOST", "").strip() or "127.0.0.1"
     http_port = int(os.getenv("GARMIN_MCP_PORT", "8000"))
     return transport, http_host, http_port
 
@@ -620,6 +623,12 @@ def init_api(email, password, tokenstore=None, tokenstore_base64=None, is_cn=Non
         # message hid all of that (#335).
         token_problem = token_utils.describe_token_failure(tokenstore, token_error)
 
+        # New tokens could not be saved here either, so do not spend a
+        # rate-limited password login on every server start.
+        if token_utils.describe_token_symlink(tokenstore, saving=True):
+            print(f"ERROR: {token_problem}\nThen restart your MCP client.\n", file=sys.stderr)
+            return None
+
         # The server never prompts for credentials; a TTY does not supply them.
         if not email or not password:
             print(
@@ -655,11 +664,10 @@ def init_api(email, password, tokenstore=None, tokenstore_base64=None, is_cn=Non
                 mfa_code = get_mfa()
                 garmin.resume_login(result2, mfa_code)
             # Save Oauth1 and Oauth2 token files to directory for next login
-            garmin.client.dump(tokenstore)
-            # Restrict the freshly written tokens to owner-only. These are
-            # ~6-month bearer credentials; the default umask would otherwise
-            # leave them world-readable on multi-user hosts.
-            token_utils.secure_token_dir(tokenstore)
+            # and restrict them to owner-only. These are ~6-month bearer
+            # credentials; the default umask would otherwise leave them
+            # world-readable on multi-user hosts.
+            token_utils.save_tokens(garmin.client, tokenstore)
             print(
                 f"Oauth tokens stored in '{tokenstore}' directory for future use. (first method)\n",
                 file=sys.stderr,
@@ -747,8 +755,8 @@ def main():
     # breaks the MCP stdio framing that Claude Desktop and other clients expect.
     # Force binary-transparent newlines so JSON messages arrive intact.
     if sys.platform == "win32":
-        import io
-        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, newline="\n")
+        # In place: a second TextIOWrapper would close the shared buffer when freed.
+        sys.stdout.reconfigure(newline="\n")
 
     # Garmin login (init_api) runs on a background thread below so it can't
     # block the MCP handshake (issue #255). That thread may still emit
@@ -796,9 +804,11 @@ def main():
     workouts.configure(garmin_client)
     data_management.configure(garmin_client)
     womens_health.configure(garmin_client)
+    ecg.configure(garmin_client)
     nutrition.configure(garmin_client)
     workout_builders.configure(garmin_client)
     courses.configure(garmin_client)
+    jet_lag.configure(garmin_client)
     activity_analysis.configure(garmin_client)
     calendar_events.configure(garmin_client)
 
@@ -837,9 +847,11 @@ def main():
     app = workouts.register_tools(app)
     app = data_management.register_tools(app)
     app = womens_health.register_tools(app)
+    app = ecg.register_tools(app)
     app = nutrition.register_tools(app)
     app = workout_builders.register_tools(app)
     app = courses.register_tools(app)
+    app = jet_lag.register_tools(app)
     app = activity_analysis.register_tools(app)
     app = calendar_events.register_tools(app)
 

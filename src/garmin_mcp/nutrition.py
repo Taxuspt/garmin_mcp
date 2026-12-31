@@ -10,6 +10,7 @@ from typing import Optional
 import requests
 from garminconnect import GarminConnectConnectionError
 
+from garmin_mcp.ids import validate_date, validate_id
 from garmin_mcp.write_errors import WriteTracker
 
 # The garmin_client will be set by the main file
@@ -347,6 +348,7 @@ def register_tools(app):
             date: Date in YYYY-MM-DD format
         """
         try:
+            validate_date(date, "date")
             url = f"/nutrition-service/food/logs/{date}"
             data = garmin_client.connectapi(url)
             if not data:
@@ -457,6 +459,7 @@ def register_tools(app):
             date: Date in YYYY-MM-DD format
         """
         try:
+            validate_date(date, "date")
             url = f"/nutrition-service/meals/{date}"
             data = garmin_client.connectapi(url)
             if not data:
@@ -476,6 +479,7 @@ def register_tools(app):
             date: Date in YYYY-MM-DD format
         """
         try:
+            validate_date(date, "date")
             url = f"/nutrition-service/settings/{date}"
             data = garmin_client.connectapi(url)
             if not data:
@@ -492,6 +496,7 @@ def register_tools(app):
         fat_grams: Optional[int] = None,
         protein_grams: Optional[int] = None,
         target_date: Optional[str] = None,
+        auto_calorie_adjustment: Optional[bool] = None,
     ) -> str:
         """Update daily nutrition goals (calorie target and macronutrient targets).
 
@@ -515,11 +520,25 @@ def register_tools(app):
                   goal that this endpoint carries. Only needed when the stored
                   target date has already passed, which otherwise makes Garmin
                   reject the update; must be after `date`.
+            auto_calorie_adjustment: Optional. Garmin's "automatic calorie
+                  adjustment" setting (autoCalorieAdjustment). When on, Garmin
+                  adds the day's activity calories on top of calorie_goal;
+                  when off, calorie_goal is the whole day's target. Omit to
+                  leave the setting as it is.
         """
-        if all(v is None for v in (calorie_goal, carbs_grams, fat_grams, protein_grams)):
-            return "No fields to update — supply at least one of calorie_goal, carbs_grams, fat_grams, protein_grams."
+        if all(
+            v is None
+            for v in (calorie_goal, carbs_grams, fat_grams, protein_grams, auto_calorie_adjustment)
+        ):
+            return (
+                "No fields to update — supply at least one of calorie_goal, carbs_grams, "
+                "fat_grams, protein_grams, auto_calorie_adjustment."
+            )
         tracker = WriteTracker("set_nutrition_daily_settings", "Error updating nutrition settings")
         try:
+            validate_date(date, "date")
+            if target_date is not None:
+                validate_date(target_date, "target_date")
             url = f"/nutrition-service/settings/{date}"
             current = garmin_client.connectapi(url)
             if not current:
@@ -534,6 +553,8 @@ def register_tools(app):
                 current["targetDate"] = new_target
             if calorie_goal is not None:
                 current["calorieGoal"] = calorie_goal
+            if auto_calorie_adjustment is not None:
+                current["autoCalorieAdjustment"] = auto_calorie_adjustment
             macro_overrides = {
                 "carbs": carbs_grams,
                 "fat": fat_grams,
@@ -582,6 +603,7 @@ def register_tools(app):
                 "fat_grams": result_macros.get("fat"),
                 "protein_grams": result_macros.get("protein"),
                 "weight_goal_target_date": result.get("targetDate"),
+                "auto_calorie_adjustment": result.get("autoCalorieAdjustment"),
             }, indent=2)
         except Exception as e:
             return tracker.error(e)
@@ -900,6 +922,8 @@ def register_tools(app):
         """
         tracker = WriteTracker("update_custom_food", "Error updating custom food")
         try:
+            validate_id(food_id, "food_id")
+            validate_id(serving_id, "serving_id")
             # Fetch current record so omitted fields are preserved (not wiped).
             try:
                 existing = _find_custom_food(food_id, food_name)
@@ -1018,6 +1042,7 @@ def register_tools(app):
         """
         tracker = WriteTracker("delete_custom_food", "Error deleting custom food")
         try:
+            validate_id(food_id, "food_id")
             if not confirm:
                 food = _find_custom_food(food_id, "")
                 if food is None:
@@ -1077,6 +1102,8 @@ def register_tools(app):
             from datetime import datetime, timezone
 
             _validate_meal_datetime(meal_date, meal_time)
+            validate_id(food_id, "food_id")
+            validate_id(serving_id, "serving_id")
 
             meals_url = f"/nutrition-service/meals/{meal_date}"
             meals_data = garmin_client.connectapi(meals_url)
@@ -1229,6 +1256,8 @@ def register_tools(app):
         """
         tracker = WriteTracker("delete_food_log", "Error deleting food log")
         try:
+            validate_id(log_id, "log_id")
+            validate_date(meal_date, "meal_date")
             url = f"/nutrition-service/food/logs/{meal_date}"
             if not confirm:
                 entry = _find_food_log_entry(garmin_client.connectapi(url), log_id)

@@ -88,7 +88,8 @@ def analyze_workout(workout, expected_distance_m=None):
         duration_complete = distance_complete = False
     for i, segment in enumerate(segments):
         path = f"workoutSegments[{i}]"
-        if "poolLength" in segment:
+        # Garmin returns "poolLength": null on every segment; only a value is lost.
+        if segment.get("poolLength") is not None:
             issue("SEGMENT_POOL_LENGTH", path + ".poolLength", "Garmin discards segment pool length; set it on the workout")
         orders = []
         steps = segment.get("workoutSteps") or []

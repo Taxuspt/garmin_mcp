@@ -550,6 +550,39 @@ def register_tools(app):
     """Register all high-level workout builder tools with the MCP server app"""
 
     @app.tool()
+    async def preview_cycling_workout(
+        name: str, steps: list[dict], description: str | None = None
+    ) -> str:
+        """Build cycling workout JSON without contacting Garmin or writing anything.
+
+        Each executable step has type warmup/interval/work/recovery/cooldown
+        (default interval), exactly one of duration_seconds or distance_m, and
+        optionally one target: hr_zone (Z1-Z5 or 1-5), hr_min/hr_max (bpm pair),
+        or power_zone (1-7, named FTP zone). Omit targets for an open step.
+        Targets use the cycling sport's configured zones on upload; this tool
+        never reads or infers your FTP/HR zones. Absolute watt targets are not
+        supported. Unknown fields and conflicting targets are rejected.
+
+        Repeat example: {"type":"repeat", "repeats":3, "steps":[
+          {"duration_seconds":60,"power_zone":4},
+          {"type":"recovery","duration_seconds":120,"hr_zone":"Z2"}]}
+        Limits: 100 step definitions, 3 nested repeats, repeats 2-50, 1000
+        expanded executable steps. Repeat groups stay compact in the JSON.
+        Summary timed_duration_seconds counts only time-based steps and
+        distance_m only distance-based steps, including repeats; a mixed
+        workout's total duration cannot be inferred from this summary.
+
+        Returns workout_data for a SEPARATE, explicit upload_workout call.
+        Preview success is local validation, not device acceptance. It never
+        uploads, schedules, creates confirmation prompts or calls Garmin.
+        """
+        from garmin_mcp.cycling_workout import build_cycling_preview
+        try:
+            return json.dumps(build_cycling_preview(name, steps, description), allow_nan=False)
+        except (ValueError, TypeError) as exc:
+            return json.dumps({"status": "failed", "write_performed": False, "message": str(exc)})
+
+    @app.tool()
     async def create_swim_workout(name: str, steps: List[Dict[str, Any]], pool_length_m: float = 25,
                                   css_seconds_per_100m: Optional[float] = None) -> str:
         """Create a pool workout using typed SwimmingWorkout validation.
@@ -759,6 +792,11 @@ def register_tools(app):
     ) -> str:
         """Create a steady Z2 walking workout and upload it to Garmin Connect.
 
+        Some watches do not accept walking workouts (reported on a Forerunner
+        265S): uploading, scheduling and pushing all succeed, but the workout
+        never appears on the watch. If it has to reach a watch that may not
+        support them, build the walk as a running workout with no target.
+
         Args:
             name: Workout name
                 Max 256 characters: Garmin SILENTLY TRUNCATES longer names.
@@ -848,14 +886,14 @@ def register_tools(app):
         # Imported here (not at module top) to avoid any import-time ordering
         # surprises between sibling modules. Both modules share the same
         # garmin_client instance via configure() in __main__.
-        from garmin_mcp.workouts import _is_already_scheduled, _validate_date
+        from garmin_mcp.workouts import _check_already_scheduled, _validate_date
 
         results = []
         for item in week:
             calendar_date = item.get("date")
             workout_id = item.get("workout_id")
 
-            # Validate here: _is_already_scheduled swallows a bad date, which
+            # Validate here: _check_already_scheduled swallows a bad date, which
             # would then be POSTed to Garmin as-is.
             try:
                 _validate_date(calendar_date, "date")
@@ -887,7 +925,10 @@ def register_tools(app):
             # calendar, and losing their results invites a retry that
             # double-books them.
             try:
-                if _is_already_scheduled(workout_id, calendar_date):
+                already_scheduled, check_warning = _check_already_scheduled(
+                    workout_id, calendar_date
+                )
+                if already_scheduled:
                     results.append({
                         "date": calendar_date,
                         "workout_id": workout_id,
@@ -913,6 +954,8 @@ def register_tools(app):
                         schedule_data = None
                     if isinstance(schedule_data, dict) and schedule_data.get("workoutScheduleId") is not None:
                         entry["scheduled_workout_id"] = schedule_data["workoutScheduleId"]
+                    if check_warning:
+                        entry["warning"] = check_warning
                     results.append(entry)
                 else:
                     results.append({

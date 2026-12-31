@@ -10,6 +10,7 @@ Tests tools from:
 - womens_health (3 tools)
 Total: 26 tools. Recent activity listing is tested with activity_management.
 """
+import datetime as dt
 import json
 import logging
 import requests
@@ -23,6 +24,7 @@ from garminconnect import (
     GarminConnectTooManyRequestsError,
 )
 
+import garmin_mcp
 from garmin_mcp import (
     devices,
     weight_management,
@@ -221,6 +223,8 @@ async def test_push_workout_to_device_explicit_device(app_with_devices, mock_gar
     assert data["status"] == "success"
     assert data["device_id"] == 3456789012
     assert data["workout_name"] == "Upper Body A"
+    # Garmin only confirms the queueing, not that the watch accepts the workout.
+    assert "a compatible device receives it" in data["message"]
     mock_garmin_client.get_device_last_used.assert_not_called()
     args, kwargs = mock_garmin_client.client.post.call_args
     assert args == ("connectapi", "device-service/devicemessage/messages")
@@ -466,7 +470,11 @@ async def test_add_weigh_in_tool(app_with_weight, mock_garmin_client):
         {"weight": 70.5, "unit_key": "kg"}
     )
     assert result is not None
-    mock_garmin_client.add_weigh_in.assert_called_once_with(weight=70.5, unitKey="kg")
+    kwargs = mock_garmin_client.add_weigh_in.call_args.kwargs
+    assert kwargs["weight"] == 70.5
+    assert kwargs["unitKey"] == "kg"
+    # Defaults to now, offset-aware, so garminconnect doesn't read it in the host's zone.
+    assert dt.datetime.fromisoformat(kwargs["timestamp"]).tzinfo is not None
 
 
 @pytest.mark.asyncio
@@ -486,9 +494,8 @@ async def test_add_weigh_in_with_timestamps_tool(app_with_weight, mock_garmin_cl
 async def test_add_weigh_in_with_timestamps_keeps_given_local_timestamp(
     app_with_weight, mock_garmin_client
 ):
-    """A caller-supplied date_timestamp is passed through, not replaced with
-    "now" just because gmt_timestamp was omitted -- garminconnect derives the
-    GMT timestamp itself."""
+    """A caller-supplied date_timestamp keeps its wall time, not replaced with
+    "now" just because gmt_timestamp was omitted, and gets the profile's zone."""
     mock_garmin_client.add_weigh_in_with_timestamps.return_value = {}
     result = await app_with_weight.call_tool(
         "add_weigh_in_with_timestamps",
@@ -496,12 +503,12 @@ async def test_add_weigh_in_with_timestamps_keeps_given_local_timestamp(
     )
     data = json.loads(result[0][0].text)
     assert data["status"] == "success"
-    assert data["timestamp_local"] == "2024-01-15T07:30:00"
+    assert data["timestamp_local"] == "2024-01-15T07:30:00+00:00"
     mock_garmin_client.add_weigh_in_with_timestamps.assert_called_once_with(
         weight=70.5,
         unitKey="kg",
-        dateTimestamp="2024-01-15T07:30:00",
-        gmtTimestamp="",
+        dateTimestamp="2024-01-15T07:30:00+00:00",
+        gmtTimestamp="2024-01-15T07:30:00+00:00",
     )
 
 
@@ -538,6 +545,60 @@ async def test_add_weigh_in_with_timestamps_requires_local_with_gmt(
     )
     assert "date_timestamp is required" in result[0][0].text
     mock_garmin_client.add_weigh_in_with_timestamps.assert_not_called()
+
+
+HEALTH_WRITES = [
+    (weight_management, "add_weigh_in", {"weight": 70.5}),
+    (weight_management, "add_weigh_in_with_timestamps", {
+        "weight": 70.5, "date_timestamp": "2024-01-15T07:30:00",
+    }),
+    (data_management, "add_body_composition", {"date": "2024-01-15", "weight": 70.5}),
+    (data_management, "set_blood_pressure", {"systolic": 120, "diastolic": 80, "pulse": 65}),
+    (data_management, "add_hydration_data", {
+        "value_in_ml": 500, "cdate": "2024-01-15", "timestamp": "2024-01-15T10:00:00",
+    }),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module, tool_name, arguments", HEALTH_WRITES)
+@pytest.mark.parametrize("exc, committed", [
+    (requests.exceptions.ReadTimeout("read timed out"), "unknown"),
+    (GarminConnectConnectionError("API Error 504 - gateway timeout"), "unknown"),
+    (GarminConnectConnectionError("API Error 400 - rejected"), False),
+    (requests.exceptions.JSONDecodeError("Expecting value", "", 0), True),
+])
+async def test_health_write_failure_says_whether_it_was_saved(
+    mock_garmin_client, module, tool_name, arguments, exc, committed
+):
+    getattr(mock_garmin_client, tool_name).side_effect = exc
+    module.configure(mock_garmin_client)
+    app = module.register_tools(FastMCP("Test Health Writes"))
+
+    result = await app.call_tool(tool_name, arguments)
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "error"
+    assert data["tool"] == tool_name
+    assert data["write_committed"] == committed
+    assert ("before retrying" in data.get("hint", "")) == (committed == "unknown")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module, tool_name, arguments", HEALTH_WRITES)
+async def test_health_write_without_a_login_was_not_saved(module, tool_name, arguments):
+    def failed_login():
+        raise RuntimeError("Garmin login requires an MFA code")
+
+    login = garmin_mcp._PendingGarminClient(timeout=5).start(failed_login)
+    module.configure(garmin_mcp._GarminProxy(login, timeout=0))
+    app = module.register_tools(FastMCP("Test Health Writes"))
+
+    result = await app.call_tool(tool_name, arguments)
+
+    data = json.loads(result[0][0].text)
+    assert "MFA code" in data["message"]
+    assert data["write_committed"] is False
 
 
 # User Profile module tests
@@ -780,11 +841,10 @@ async def test_add_body_composition_tool(app_with_data_management, mock_garmin_c
         {"date": "2024-01-15", "weight": 70.0, "percent_fat": 15.0}
     )
     assert result is not None
-    # A date alone represents noon UTC when GARMIN_TZ is not set. The FIT
-    # library requires the same instant expressed as a host-local naive time.
-    host_time = datetime(2024, 1, 15, 12, tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+    # A date alone represents noon UTC when GARMIN_TZ is not set, sent with
+    # its offset so garminconnect never reinterprets it in another zone.
     mock_garmin_client.add_body_composition.assert_called_once_with(
-        host_time.isoformat(timespec="seconds"),
+        datetime(2024, 1, 15, 12, tzinfo=timezone.utc).isoformat(timespec="seconds"),
         weight=70.0,
         percent_fat=15.0,
         percent_hydration=None,
