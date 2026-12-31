@@ -1253,6 +1253,7 @@ async def test_get_activities_by_date_sub_type_searches_parent_and_filters(
     data = json.loads(result[0][0].text)
     params = mock_garmin_client.connectapi.call_args.kwargs["params"]
     assert params["activityType"] == "fitness_equipment"
+    assert params["activitySubType"] == "strength_training"
     assert [a["id"] for a in data["activities"]] == [1]
     assert data["count"] == 1
     # The raw page was full, so there may be more matches further on.
@@ -1294,6 +1295,7 @@ async def test_get_activities_by_date_top_level_type_sent_as_is(
 
     params = mock_garmin_client.connectapi.call_args.kwargs["params"]
     assert params["activityType"] == "running"
+    assert "activitySubType" not in params
 
 
 @pytest.mark.asyncio
@@ -1886,3 +1888,36 @@ async def test_delete_activity_exception(
 
     assert "Error deleting activity" in result[0][0].text
     assert "Garmin API error" in result[0][0].text
+
+
+@pytest.mark.asyncio
+async def test_get_activities_by_date_reads_the_type_list_once(
+    app_with_activity_management, mock_garmin_client
+):
+    # Review on #575: the type list was downloaded again on every filtered call.
+    mock_garmin_client.get_activity_types.return_value = _TYPES_WITH_SUBTYPES
+    mock_garmin_client.connectapi.return_value = []
+    for page in (0, 1):
+        await app_with_activity_management.call_tool(
+            "get_activities_by_date",
+            {"start_date": "2026-12-14", "end_date": "2026-12-28",
+             "activity_type": "strength_training", "page": page},
+        )
+    await app_with_activity_management.call_tool(
+        "get_activities_by_date",
+        {"start_date": "2026-12-14", "end_date": "2026-12-28", "activity_type": "running"},
+    )
+    assert mock_garmin_client.get_activity_types.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_get_activities_by_date_type_list_failure_is_not_cached(
+    app_with_activity_management, mock_garmin_client
+):
+    mock_garmin_client.get_activity_types.side_effect = [Exception("down"), _TYPES_WITH_SUBTYPES]
+    mock_garmin_client.connectapi.return_value = []
+    args = {"start_date": "2026-12-14", "end_date": "2026-12-28", "activity_type": "strength_training"}
+    await app_with_activity_management.call_tool("get_activities_by_date", args)
+    await app_with_activity_management.call_tool("get_activities_by_date", args)
+    params = mock_garmin_client.connectapi.call_args.kwargs["params"]
+    assert params["activityType"] == "fitness_equipment"

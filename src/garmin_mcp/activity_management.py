@@ -32,14 +32,16 @@ garmin_client = None
 
 def configure(client):
     """Configure the module with the Garmin client instance"""
-    global garmin_client
+    global garmin_client, _activity_types_cache
     garmin_client = client
+    _activity_types_cache = None
 
 
 # Garmin's activity search accepts only top-level activity types (parent "all",
 # typeId 17). A sub type such as strength_training (parent fitness_equipment)
 # is rejected with HTTP 400 "Activity type cannot be an activity sub type".
 _ALL_ACTIVITY_TYPES_ID = 17
+_activity_types_cache: Optional[list] = None
 
 
 def _resolve_activity_filter(client: Any, type_key: str) -> Optional[Dict[str, Any]]:
@@ -48,12 +50,16 @@ def _resolve_activity_filter(client: Any, type_key: str) -> Optional[Dict[str, A
     None means the key can be sent as is: it is top level, unknown, or the type
     list could not be read (Garmin then reports its own error).
     """
-    try:
-        types = client.get_activity_types()
-    except Exception:
-        return None
-    if not isinstance(types, list):
-        return None
+    global _activity_types_cache
+    types = _activity_types_cache
+    if types is None:
+        try:
+            types = client.get_activity_types()
+        except Exception:
+            return None
+        if not isinstance(types, list):
+            return None
+        _activity_types_cache = types
     by_id = {t.get("typeId"): t for t in types if isinstance(t, dict)}
     match = next(
         (t for t in by_id.values() if t.get("typeKey") == type_key), None
@@ -431,6 +437,10 @@ def register_tools(app):
                 params["activityType"] = (
                     sub_type["parent_type_key"] if sub_type else activity_type
                 )
+                if sub_type:
+                    # The library's get_activities sends the sub type this way;
+                    # the local filter below stays in case Garmin ignores it.
+                    params["activitySubType"] = activity_type
 
             activities = garmin_client.connectapi(
                 garmin_client.garmin_connect_activities,
@@ -458,7 +468,8 @@ def register_tools(app):
                 curated["type_filter"] = {
                     "requested": activity_type,
                     "searched_parent_type": sub_type["parent_type_key"],
-                    "note": "Garmin only searches top-level types; filtered here.",
+                    "note": "Garmin only accepts top-level types as activityType; the sub type is "
+                            "sent as activitySubType and also filtered here.",
                 }
             if has_more:
                 curated["next_page"] = page + 1
