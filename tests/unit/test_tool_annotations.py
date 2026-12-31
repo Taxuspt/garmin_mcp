@@ -50,6 +50,18 @@ def test_annotations_use_conservative_open_world_defaults():
     )
 
 
+def test_strength_catalog_tools_are_read_only():
+    for name in (
+        "list_strength_exercises",
+        "match_strength_exercise",
+        "resolve_strength_exercises",
+    ):
+        annotations = tool_annotations.annotations_for(name)
+        assert annotations is not None
+        assert annotations.readOnlyHint is True
+        assert annotations.destructiveHint is False
+
+
 def test_idempotent_hints_cover_reads_and_listed_writes():
     writes = tool_annotations.ADDITIVE_TOOLS | tool_annotations.DESTRUCTIVE_TOOLS
     assert tool_annotations.IDEMPOTENT_TOOLS <= writes

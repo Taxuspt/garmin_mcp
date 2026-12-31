@@ -86,6 +86,11 @@ NOT_ADDRESSES = {
     ("add_weigh_in_with_timestamps", "date_timestamp"),
     ("add_weigh_in_with_timestamps", "gmt_timestamp"),
     ("add_weigh_in_with_timestamps", "unit_key"),
+    # free text written into the workout body
+    ("create_strength_session", "cooldown_description"),
+    ("create_strength_session", "description"),
+    ("create_strength_session", "name"),
+    ("create_strength_session", "warmup_description"),
     ("create_calendar_event", "location"),
     ("create_calendar_event", "name"),
     ("create_calendar_event", "note"),

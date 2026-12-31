@@ -27,6 +27,7 @@ ADDITIVE_TOOLS = frozenset(
         "create_manual_activity",
         "create_run_interval_workout",
         "create_run_workout",
+        "create_strength_session",
         "create_strength_workout",
         "create_swim_workout",
         "create_walk_run_workout",
@@ -275,6 +276,9 @@ READ_ONLY_TOOLS = frozenset(
         "get_weigh_ins",
         "get_workout_by_id",
         "get_workouts",
+        "list_strength_exercises",
+        "match_strength_exercise",
+        "resolve_strength_exercises",
         "search_foods",
         "search_training_plans",
     }

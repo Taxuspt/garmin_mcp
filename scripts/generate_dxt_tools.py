@@ -23,6 +23,7 @@ from garmin_mcp import (
     jet_lag,
     data_management,
     devices,
+    exercise_catalog,
     ecg,
     gear_management,
     health_wellness,
@@ -38,6 +39,7 @@ from garmin_mcp import (
 # Same modules, same order, as the `configure`/`register_tools` calls in
 # garmin_mcp.__init__.main(). Keep in sync with that list.
 MODULES = [
+    exercise_catalog,
     activity_management,
     health_wellness,
     user_profile,

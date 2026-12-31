@@ -1,6 +1,6 @@
 """Built-in tool profiles for GARMIN_TOOL_PROFILE.
 
-The server registers 187 tools. A profile narrows that to one area so an LLM
+The server registers 191 tools. A profile narrows that to one area so an LLM
 client carries less context, without the user having to list tool names in
 GARMIN_ENABLED_TOOLS. Each profile is a set of registered tool names; a unit
 test checks every name here against the tools the modules actually register,
@@ -173,6 +173,9 @@ WORKOUTS_TOOLS = CORE_TOOLS | frozenset(
         "update_workout",
         "get_workout_by_id",
         "get_workouts",
+        "list_strength_exercises",
+        "match_strength_exercise",
+        "resolve_strength_exercises",
         "schedule_workout",
         "schedule_workouts",
         "unschedule_workout",
@@ -183,6 +186,7 @@ WORKOUTS_TOOLS = CORE_TOOLS | frozenset(
         "preview_cycling_workout",
         "create_run_interval_workout",
         "create_run_workout",
+        "create_strength_session",
         "create_strength_workout",
         "create_swim_workout",
         "validate_workout_structure",
