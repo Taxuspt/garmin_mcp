@@ -77,7 +77,8 @@ def test_segment_pool_length_equal_to_workout_is_not_flagged():
 
 def test_garmin_estimate_is_distance_plus_rest():
     # Live: W5 Treino 1 had 2200 m + 560 s rest and Garmin estimated 2760 m.
-    workout = {"estimatedDistanceInMeters": 2760.0, "workoutSegments": [{"workoutSteps": [
+    workout = {"estimatedDistanceInMeters": 2760.0, "sportType": {"sportTypeId": 4, "sportTypeKey": "swimming"},
+               "workoutSegments": [{"workoutSteps": [
         {"stepOrder": 1, "endCondition": {"conditionTypeKey": "distance"}, "endConditionValue": 2200},
         {"stepOrder": 2, "stepType": {"stepTypeId": 5, "stepTypeKey": "rest"},
          "endCondition": {"conditionTypeKey": "time"}, "endConditionValue": 560},
@@ -85,6 +86,9 @@ def test_garmin_estimate_is_distance_plus_rest():
     totals = analyze_workout(workout)["totals"]
     assert totals["garmin_estimated_distance_m"] == 2760.0
     assert totals["garmin_estimate_matches_distance_plus_rest"] is True
+    # Review on #572: the 1 m per second of rest rule is a swim observation only.
+    workout["sportType"] = {"sportTypeId": 1, "sportTypeKey": "running"}
+    assert "garmin_estimate_matches_distance_plus_rest" not in analyze_workout(workout)["totals"]
 
 
 def test_fixed_rest_counts_as_rest_not_open_ended():

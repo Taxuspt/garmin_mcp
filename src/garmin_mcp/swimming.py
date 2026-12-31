@@ -124,8 +124,9 @@ def _apply_shorthands(step, path, css_seconds_per_100m):
         if css_seconds_per_100m is None:
             raise ValueError(f"{path}.css_percent needs css_seconds_per_100m on the workout")
         low, high = _pair(percent, f"{path}.css_percent")
-        if high > 200:
-            raise ValueError(f"{path}.css_percent must be at most 200 (percent of CSS speed)")
+        if low < 20 or high > 200:
+            raise ValueError(f"{path}.css_percent must be between 20 and 200 (percent of CSS speed, "
+                             "e.g. 95, not 0.95)")
         speeds = (css_speed(css_seconds_per_100m, low), css_speed(css_seconds_per_100m, high))
     elif offset is not None:
         if css_seconds_per_100m is None:
@@ -154,7 +155,9 @@ def build_swim_json(name, steps, pool_length_m=25, css_seconds_per_100m=None, de
 
     CSS is an absolute pace (seconds per 100 m), not an offset from the
     device's configured CSS. It becomes the default pace target for distance
-    steps that have no target of their own. A step keeps its own targetType,
+    steps that have no target of their own; an explicit no.target counts as
+    none, so set apply_css false to keep a step without a pace target. A step
+    keeps any other targetType of its own,
     and can set pace_seconds_per_100m (absolute, number or [fast, slow]) or
     css_percent (percent of CSS speed, number or range) or css_offset_seconds
     (seconds per 100 m added to CSS, number or range; +5 = 5 s slower)

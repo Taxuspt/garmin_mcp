@@ -1993,6 +1993,27 @@ async def test_get_lifestyle_logging_range_compacts_days(app_with_health_wellnes
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("detail", [{"amount": 3}, {"subTypeName": None, "amount": 3}])
+async def test_get_lifestyle_logging_range_amount_without_sub_type(
+    app_with_health_wellness, mock_garmin_client, detail
+):
+    """A quantity without a sub-type is reported as "amount", not "null\""""
+    mock_garmin_client.get_lifestyle_logging_data.return_value = {
+        "dailyLogsReport": [
+            {"name": "Water", "category": "CUSTOM", "logStatus": "YES", "details": [detail]}
+        ]
+    }
+
+    result = await app_with_health_wellness.call_tool(
+        "get_lifestyle_logging_range",
+        {"start_date": "2026-11-13", "end_date": "2026-11-13"},
+    )
+    data = json.loads(result[0][0].text if isinstance(result, tuple) else result[0].text)
+
+    assert data["days"][0]["yes"][0]["amounts"] == {"amount": 3}
+
+
+@pytest.mark.asyncio
 async def test_get_lifestyle_logging_range_include_no(app_with_health_wellness, mock_garmin_client):
     """include_no adds the behaviours explicitly marked NO"""
     mock_garmin_client.get_lifestyle_logging_data.side_effect = _lifestyle_day

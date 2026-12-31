@@ -195,3 +195,11 @@ def test_lint_checks_css_offset_value():
     assert not [i for i in analyze_workout(workout)["issues"] if "CSS_OFFSET" in i["code"]]
     steps_of(workout)[0]["secondaryTargetValueOne"] = 200
     assert "LARGE_SWIM_CSS_OFFSET" in [i["code"] for i in analyze_workout(workout)["issues"]]
+
+
+def test_css_percent_written_as_a_fraction_is_rejected():
+    # Review on #572: 0.95 would be 0.95% of CSS speed, about 3.5 hours per 100 m.
+    import pytest
+    from garmin_mcp.swimming import build_swim_json, distance_step
+    with pytest.raises(ValueError, match="between 20 and 200"):
+        build_swim_json("W", [{**distance_step(100), "css_percent": 0.95}], css_seconds_per_100m=110)

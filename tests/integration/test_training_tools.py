@@ -490,6 +490,71 @@ async def test_get_training_load_trend_all_stale_reports_no_data(
     assert "No training load data found" in result[0][0].text
 
 
+@pytest.fixture
+def stale_edge_status(mock_garmin_client):
+    """A bike computer's record from 2024-01-10 is returned for every later day."""
+    mock_garmin_client.get_devices.return_value = [
+        {"deviceId": 100, "displayName": "Forerunner", "primaryDevice": True},
+        {"deviceId": 200, "displayName": "Edge", "primaryDevice": False},
+    ]
+    record = _dated_status("2024-01-10", 5, 80)["mostRecentTrainingStatus"][
+        "latestTrainingStatusData"
+    ]["100"]
+    mock_garmin_client.get_training_status.return_value = {
+        "mostRecentTrainingStatus": {
+            "latestTrainingStatusData": {"200": {**record, "deviceId": 200}}
+        },
+        "mostRecentVO2Max": {
+            "generic": {"calendarDate": "2024-01-10", "vo2MaxValue": 50.0}
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_training_load_trend_keeps_tracker_load_beside_stale_status(
+    app_with_training, mock_garmin_client, stale_edge_status
+):
+    """The tracker's own load is dated, so another device's old record must not hide it."""
+    loads = {"2024-01-11": 410, "2024-01-13": 430}
+    mock_garmin_client.get_training_readiness.side_effect = lambda d: [
+        {"deviceId": 100, "calendarDate": d, "acuteLoad": loads[d]}
+    ] if d in loads else []
+
+    result = await app_with_training.call_tool(
+        "get_training_load_trend",
+        {"start_date": "2024-01-10", "end_date": "2024-01-13"},
+    )
+
+    trend = json.loads(result[0][0].text)["trend"]
+    # The day of the Edge's record keeps it and says that the load is missing.
+    assert trend[0]["training_status"] == "PRODUCTIVE_1"
+    assert trend[0]["atl_source"] == "unavailable"
+    # On later days only the tracker's load is current, and 01-12 has none.
+    assert trend[1:] == [
+        {"date": "2024-01-11", "atl_source": "training_readiness", "atl": 410},
+        {"date": "2024-01-13", "atl_source": "training_readiness", "atl": 430},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_get_training_load_trend_reports_failed_tracker_load_beside_stale_status(
+    app_with_training, mock_garmin_client, stale_edge_status
+):
+    mock_garmin_client.get_training_readiness.side_effect = Exception("API Error 403")
+
+    result = await app_with_training.call_tool(
+        "get_training_load_trend",
+        {"start_date": "2024-01-11", "end_date": "2024-01-11"},
+    )
+
+    assert json.loads(result[0][0].text)["trend"] == [{
+        "date": "2024-01-11",
+        "readiness_error": "API Error 403",
+        "atl_source": "unavailable",
+        "atl_unavailable_reason": "readiness_unavailable",
+    }]
+
+
 @pytest.mark.asyncio
 async def test_get_training_load_trend_description_uses_garmin_load_scale(
     app_with_training,
@@ -2828,4 +2893,110 @@ async def test_set_power_zones_scale_floors_out_of_range(app_with_training, mock
     text = _text(result)
     assert "Invalid power-zone settings" in text
     assert "exceed 3000 W" in text
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_scale_floors_rejects_flat_saved_floors(
+    app_with_training, mock_garmin_client
+):
+    # An unset profile (all-zero floors) must be rejected: bumping would
+    # fabricate 0, 1, 2, ... watts instead of scaling anything meaningful.
+    flat = {**POWER_ZONES[0], **{f"zone{zone}Floor": 0 for zone in range(1, 8)}}
+    mock_garmin_client.get_power_zones.return_value = [flat, POWER_ZONES[1]]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {
+            "sport": "cycling",
+            "functional_threshold_power": 275,
+            "scale_floors": True,
+            "confirm": True,
+        },
+    )
+
+    text = _text(result)
+    assert "Invalid power-zone settings" in text
+    assert "not strictly increasing" in text
+    assert "pass zone_floors explicitly" in text
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_scale_floors_rejects_decreasing_saved_floors(
+    app_with_training, mock_garmin_client
+):
+    # zone5 below zone4: scaling preserves the inversion, so reject instead
+    # of writing fabricated floors.
+    decreasing = {**POWER_ZONES[0], "zone5Floor": 200}
+    mock_garmin_client.get_power_zones.return_value = [decreasing, POWER_ZONES[1]]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {
+            "sport": "cycling",
+            "functional_threshold_power": 275,
+            "scale_floors": True,
+            "confirm": True,
+        },
+    )
+
+    text = _text(result)
+    assert "Invalid power-zone settings" in text
+    assert "not strictly increasing" in text
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_scale_floors_rejects_flat_pair_mid_list(
+    app_with_training, mock_garmin_client
+):
+    # Two equal floors deeper in the list: the check must scan every pair,
+    # not just the first one.
+    flat_pair = {**POWER_ZONES[0], "zone4Floor": 188}
+    mock_garmin_client.get_power_zones.return_value = [flat_pair, POWER_ZONES[1]]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {
+            "sport": "cycling",
+            "functional_threshold_power": 275,
+            "scale_floors": True,
+            "confirm": True,
+        },
+    )
+
+    text = _text(result)
+    assert "Invalid power-zone settings" in text
+    assert "not strictly increasing" in text
+    mock_garmin_client.update_power_zones.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_power_zones_scale_floors_single_zone_profile_scales(
+    app_with_training, mock_garmin_client
+):
+    # A one-floor profile has no neighbouring pair to compare: scaling the
+    # single floor must still work.
+    single = {
+        k: v
+        for k, v in POWER_ZONES[0].items()
+        if k == "zone1Floor" or not k.startswith("zone")
+    }
+    single["zone1Floor"] = 100
+    mock_garmin_client.get_power_zones.return_value = [single, POWER_ZONES[1]]
+
+    result = await app_with_training.call_tool(
+        "set_power_zones",
+        {
+            "sport": "cycling",
+            "functional_threshold_power": 200,
+            "scale_floors": True,
+        },
+    )
+
+    data = json.loads(_text(result))
+    assert data["status"] == "needs_confirmation"
+    # 200/250 = 0.8 applied to the single saved floor [100]
+    assert data["after"]["zone_floors"] == [80]
     mock_garmin_client.update_power_zones.assert_not_called()

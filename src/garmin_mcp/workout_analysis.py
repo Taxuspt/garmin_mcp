@@ -125,7 +125,11 @@ def analyze_workout(workout, expected_distance_m=None, allow_trailing_rest=False
                   computed_duration_s=duration if duration_complete else None,
                   duration_method="timed steps plus distance / mean pace-target speed; null if any step is unknown")
     estimate = workout.get("estimatedDistanceInMeters")
-    if isinstance(estimate, (int, float)) and not isinstance(estimate, bool) and estimate > 0:
+    sports = [(workout.get("sportType") or {}).get("sportTypeKey")] + [
+        (segment.get("sportType") or {}).get("sportTypeKey") for segment in workout.get("workoutSegments") or []
+        if isinstance(segment, dict)]
+    is_swim = any("swim" in str(sport or "") for sport in sports)
+    if is_swim and isinstance(estimate, (int, float)) and not isinstance(estimate, bool) and estimate > 0:
         # Observed on stored pool workouts: Garmin adds 1 m per second of
         # time-condition rest; fixed.rest steps were not added (live 2026-12-28).
         modelled = totals["total_distance_m"] + time_rest[0]
