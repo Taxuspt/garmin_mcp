@@ -13,6 +13,7 @@ from garminconnect import (
     GarminConnectTooManyRequestsError,
 )
 
+from garmin_mcp.ids import validate_date
 from .write_errors import WriteTracker
 
 # The garmin_client will be set by the main file
@@ -1269,11 +1270,14 @@ def register_tools(app):
                          has (Garmin normally uses seven).
             scale_floors: Scale the saved floors proportionally to the FTP
                          change (new floor = old floor * new FTP / current
-                         FTP, rounded half-up to whole watts and kept
-                         strictly increasing). Requires
-                         functional_threshold_power and cannot be combined
-                         with zone_floors. Default false leaves the floors
-                         unchanged.
+                         FTP, rounded half-up to whole watts; neighbouring
+                         floors that round together are bumped to stay
+                         strictly increasing). The saved floors must already
+                         be strictly increasing: a flat or decreasing saved
+                         profile is rejected, so pass zone_floors explicitly
+                         for it. Requires functional_threshold_power and
+                         cannot be combined with zone_floors. Default false
+                         leaves the floors unchanged.
             confirm: Set true after reviewing the preview to write the change.
         """
         if (
@@ -1324,6 +1328,7 @@ def register_tools(app):
                     )
                 scale_ratio = functional_threshold_power / current_ftp
                 scaled: List[int] = []
+                previous_saved: Optional[int] = None
                 for zone in range(1, zone_count + 1):
                     floor = current.get(f"zone{zone}Floor")
                     if not _is_whole_number(floor):
@@ -1331,6 +1336,18 @@ def register_tools(app):
                             f"cannot scale zone floors: zone{zone}Floor is not a whole "
                             "number of watts; pass zone_floors explicitly"
                         )
+                    if previous_saved is not None and floor <= previous_saved:
+                        # Scaling preserves order, so a flat or decreasing saved
+                        # profile would come back as fabricated consecutive watts
+                        # (0, 1, 2, ...). Reject it and ask for explicit floors
+                        # instead of bumping.
+                        raise ValueError(
+                            f"cannot scale zone floors: the saved profile is not "
+                            f"strictly increasing (zone{zone - 1}Floor="
+                            f"{previous_saved}, zone{zone}Floor={floor}); pass "
+                            "zone_floors explicitly"
+                        )
+                    previous_saved = floor
                     # Exact integer round-half-up: float drift could otherwise move a
                     # floor by a watt at .5 boundaries versus the documented formula.
                     value = (
@@ -1606,6 +1623,7 @@ def register_tools(app):
             date: Date in YYYY-MM-DD format
         """
         try:
+            validate_date(date, "date")
             result = garmin_client.request_reload(date)
             return json.dumps(result, indent=2)
         except Exception as e:
@@ -1623,7 +1641,8 @@ def register_tools(app):
         load range) to judge whether load is building steadily or spiking.
 
         Days on which the device produced no new training-status record are omitted rather than
-        filled with the previous day's values.
+        filled with the previous day's values. If that device is not the primary tracker, such a
+        day still returns the tracker's own acute load when there is one.
 
         Recommended range: 4-8 weeks. Maximum: 90 days.
         Empty days are skipped; a failed daily request returns an error.
@@ -1670,12 +1689,14 @@ def register_tools(app):
                     )
                     # mostRecentTrainingStatus is the latest record as of
                     # date_str. When the device did not sync or recompute that
-                    # day, the record carries an earlier calendarDate; skip it
-                    # instead of relabelling yesterday's values as today's.
+                    # day, the record carries an earlier calendarDate; drop it
+                    # instead of relabelling yesterday's values as today's. The
+                    # tracker's readiness load, read below, has its own date.
                     record_date = status_data.get("calendarDate")
-                    if isinstance(record_date, str) and record_date[:10] != date_str:
-                        current += datetime.timedelta(days=1)
-                        continue
+                    is_stale = isinstance(record_date, str) and record_date[:10] != date_str
+                    if is_stale:
+                        data = status_data = {}
+                        reporting_id = reporting_name = None
                     atl_dto = status_data.get("acuteTrainingLoadDTO") or {}
                     most_recent_vo2 = data.get("mostRecentVO2Max") or {}
                     vo2_data = most_recent_vo2.get("generic") or {}
@@ -1704,7 +1725,7 @@ def register_tools(app):
                         acwr = None
                         if atl is not None:
                             entry["atl_source"] = "training_readiness"
-                        else:
+                        elif not is_stale or "readiness_error" in entry:
                             entry["atl_source"] = "unavailable"
                             entry["atl_unavailable_reason"] = readiness_reason
                     if atl is not None:

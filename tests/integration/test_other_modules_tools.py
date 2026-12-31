@@ -10,6 +10,7 @@ Tests tools from:
 - womens_health (3 tools)
 Total: 26 tools. Recent activity listing is tested with activity_management.
 """
+import datetime as dt
 import json
 import logging
 import requests
@@ -469,7 +470,11 @@ async def test_add_weigh_in_tool(app_with_weight, mock_garmin_client):
         {"weight": 70.5, "unit_key": "kg"}
     )
     assert result is not None
-    mock_garmin_client.add_weigh_in.assert_called_once_with(weight=70.5, unitKey="kg")
+    kwargs = mock_garmin_client.add_weigh_in.call_args.kwargs
+    assert kwargs["weight"] == 70.5
+    assert kwargs["unitKey"] == "kg"
+    # Defaults to now, offset-aware, so garminconnect doesn't read it in the host's zone.
+    assert dt.datetime.fromisoformat(kwargs["timestamp"]).tzinfo is not None
 
 
 @pytest.mark.asyncio
@@ -489,9 +494,8 @@ async def test_add_weigh_in_with_timestamps_tool(app_with_weight, mock_garmin_cl
 async def test_add_weigh_in_with_timestamps_keeps_given_local_timestamp(
     app_with_weight, mock_garmin_client
 ):
-    """A caller-supplied date_timestamp is passed through, not replaced with
-    "now" just because gmt_timestamp was omitted -- garminconnect derives the
-    GMT timestamp itself."""
+    """A caller-supplied date_timestamp keeps its wall time, not replaced with
+    "now" just because gmt_timestamp was omitted, and gets the profile's zone."""
     mock_garmin_client.add_weigh_in_with_timestamps.return_value = {}
     result = await app_with_weight.call_tool(
         "add_weigh_in_with_timestamps",
@@ -499,12 +503,12 @@ async def test_add_weigh_in_with_timestamps_keeps_given_local_timestamp(
     )
     data = json.loads(result[0][0].text)
     assert data["status"] == "success"
-    assert data["timestamp_local"] == "2024-01-15T07:30:00"
+    assert data["timestamp_local"] == "2024-01-15T07:30:00+00:00"
     mock_garmin_client.add_weigh_in_with_timestamps.assert_called_once_with(
         weight=70.5,
         unitKey="kg",
-        dateTimestamp="2024-01-15T07:30:00",
-        gmtTimestamp="",
+        dateTimestamp="2024-01-15T07:30:00+00:00",
+        gmtTimestamp="2024-01-15T07:30:00+00:00",
     )
 
 

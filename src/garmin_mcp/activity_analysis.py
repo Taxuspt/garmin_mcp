@@ -15,11 +15,13 @@ import datetime
 import gzip
 import io
 import json
+import math
 import os
 import zipfile
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from garmin_mcp.activity_management import sanitize_lap_distance
+from garmin_mcp.ids import numeric_id
 
 try:
     import fitparse
@@ -1593,6 +1595,24 @@ def _record_seconds(records: List[Dict]) -> List[int]:
     return [_held_seconds(gap) for gap in _record_gaps_s(records)]
 
 
+def _seconds_by_timestamp(records: List[Dict], timer_stops: List) -> Dict[str, int]:
+    """Seconds covered by the records of each timestamp, at least 1.
+
+    When several records share a timestamp, only the last has its seconds in
+    _record_seconds. A record is not held past a timer stop, so a pause counts
+    as one even if it is shorter than _MAX_RECORD_GAP_S.
+    """
+    seconds = {}
+    for rec, held in zip(records, _record_seconds(records)):
+        if held > 1:
+            start = _parse_fit_timestamp(rec["timestamp"])
+            for stop in timer_stops:
+                if stop and stop >= start:
+                    held = min(held, int((stop - start).total_seconds()))
+        seconds[rec["timestamp"]] = held or 1
+    return seconds
+
+
 # ---------------------------------------------------------------------------
 # Grade derivation (devices that don't write the record `grade` field)
 # ---------------------------------------------------------------------------
@@ -2326,6 +2346,8 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
     records: List[Dict] = []
     # (shift, number of records parsed before it) -- to fill derived grades
     shift_record_counts: List[tuple] = []
+    # When the timer stopped, to tell a short pause from slow sampling
+    timer_stops: List[Optional[datetime.datetime]] = []
     # R-R intervals from the FIT 'hrv' message type, paired with the timestamp
     # of the most recent record message so we can bucket them per lap later.
     # Requires "Log HRV" enabled on the watch AND a chest strap paired.
@@ -2404,6 +2426,8 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
         # ------------------------------------------------------------------
         elif msg_type == "event":
             event_type = _get_field(message, "event")
+            if event_type == "timer" and str(_get_field(message, "event_type")).startswith("stop"):
+                timer_stops.append(_parse_fit_timestamp(_get_field(message, "timestamp")))
             if event_type in ("rear_gear_change", "front_gear_change", "gear_change"):
                 gear_data_raw = _get_field(message, "gear_change_data", "data")
                 timestamp = _get_field(message, "timestamp")
@@ -2608,7 +2632,8 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
     # Raw R-R array only included when include_records=True (can be large).
     # Per-lap average power for activities whose lap message has no native
     # avg_power field (e.g. running with a wrist / Connect IQ power source).
-    # Reuse the same time-window bucketing as HRV, averaging record power_w.
+    # Reuse the same time-window bucketing as HRV, averaging record power_w
+    # over the seconds each record covers.
     if records and any("avg_power_w" not in lap for lap in laps):
         import datetime as _dt2
 
@@ -2620,6 +2645,7 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
             except (ValueError, TypeError):
                 return None
 
+        held_s = _seconds_by_timestamp(records, timer_stops)
         rec_pw = []
         for r in records:
             pw = r.get("power_w")
@@ -2627,7 +2653,7 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
                 continue
             ts_dt = _parse_iso_pw(r.get("timestamp"))
             if ts_dt is not None:
-                rec_pw.append((ts_dt, float(pw)))
+                rec_pw.append((ts_dt, float(pw), held_s[r["timestamp"]]))
 
         if rec_pw:
             for lap in laps:
@@ -2639,7 +2665,7 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
                     continue
                 lap_end = lap_start + _dt2.timedelta(seconds=float(elapsed))
                 vals = []
-                for ts_dt, pw in rec_pw:
+                for ts_dt, pw, held in rec_pw:
                     a, b, t = lap_start, lap_end, ts_dt
                     if a.tzinfo and not t.tzinfo:
                         t = t.replace(tzinfo=a.tzinfo)
@@ -2647,10 +2673,14 @@ def _parse_fit(fit_bytes: bytes, include_records: bool) -> dict:
                         a = a.replace(tzinfo=t.tzinfo)
                         b = b.replace(tzinfo=t.tzinfo)
                     if a <= t < b:
-                        vals.append(pw)
+                        # The last record can be held past the end of the lap,
+                        # which need not fall on a whole second.
+                        inside = math.ceil((b - t).total_seconds())
+                        vals.append((pw, min(held, inside)))
                 if vals:
-                    lap["avg_power_w"] = round(sum(vals) / len(vals))
-                    lap["max_power_w"] = round(max(vals))
+                    total_s = sum(held for _, held in vals)
+                    lap["avg_power_w"] = round(sum(pw * held for pw, held in vals) / total_s)
+                    lap["max_power_w"] = round(max(pw for pw, _ in vals))
 
     # Also compute per-lap HRV by bucketing R-R intervals by timestamp.
     if rr_pairs:
@@ -3102,10 +3132,13 @@ def register_tools(app):
     async def estimate_css(num_activities: int = 10) -> str:
         """Estimate critical swim speed (CSS) from recent pool swims.
 
-        Uses clean continuous freestyle laps of 100 m or more (no drills,
-        mixed strokes, distance corrections or possible missed lengths):
+        Uses clean continuous freestyle laps of 100 m (or 100 yd) or more (no
+        drills, mixed strokes, distance corrections, possible missed lengths, or
+        steps of the followed workout swum with fins, pull buoy or paddles):
         - critical_speed_fit (preferred): distance = CS * time + D' over the
-          best effort at each distance; needs one effort of 300 m or more.
+          best effort at each distance; needs one effort of 300 m or more, and
+          only uses efforts that were about equally hard (an easy long swim next
+          to hard short ones is left out, and a D' outside 0-60 m is rejected).
         - riegel_extrapolation otherwise: from the best effort (150 m+ preferred)
           predicts 200 m and 400 m times with Riegel's fatigue law (exponent
           1.05, range 1.03-1.08) and applies CSS = (T400 - T200) / 2. Works with
@@ -3128,18 +3161,48 @@ def register_tools(app):
                     if str((a.get("activityType") or {}).get("typeKey", "")) == "lap_swimming"][:num_activities]
             if not pool:
                 return "No lap_swimming activities found."
-            inputs, failed = [], []
+            from garmin_mcp.swim_analysis import equipment_step_indexes, find_workout_id
+
+            def rate_limited(error):
+                text = str(error)
+                return getattr(error, "status_code", None) == 429 or "429" in text or "Too Many Requests" in text
+
+            inputs, failed, workouts = [], [], {}
+            stopped = None
             for activity in pool:
                 activity_id = activity.get("activityId")
                 try:
-                    inputs.append({"activity_id": activity_id,
-                                   "date": (activity.get("startTimeLocal") or "")[:10],
-                                   "splits": garmin_client.get_activity_splits(activity_id)})
+                    splits = garmin_client.get_activity_splits(activity_id)
                 except Exception as e:
                     failed.append({"activity_id": activity_id, "error": str(e)})
-            result = _estimate(inputs)
+                    if rate_limited(e):
+                        stopped = "Garmin's rate limit (HTTP 429) was hit; the remaining activities were not read."
+                        break
+                    continue
+                entry = {"activity_id": activity_id, "date": (activity.get("startTimeLocal") or "")[:10],
+                         "splits": splits}
+                if any(lap.get("wktStepIndex") is not None for lap in (splits or {}).get("lapDTOs") or []):
+                    try:
+                        workout_id = find_workout_id(activity) or find_workout_id(garmin_client.get_activity(activity_id))
+                        if workout_id and workout_id not in workouts:
+                            workouts[workout_id] = garmin_client.get_workout_by_id(workout_id)
+                        if workout_id and isinstance(workouts.get(workout_id), dict):
+                            entry["exclude_steps"] = equipment_step_indexes(workouts[workout_id])
+                    except Exception as e:
+                        entry["workout_error"] = str(e)
+                inputs.append(entry)
+            if not inputs and failed:
+                return json.dumps({"status": "fetch_failed",
+                                   "message": stopped or "Could not read the laps of any recent pool swim.",
+                                   "failed_activities": failed}, indent=2)
+            result = _estimate([{k: v for k, v in x.items() if k != "workout_error"} for x in inputs])
             if failed:
                 result["failed_activities"] = failed
+            if stopped:
+                result["stopped_early"] = stopped
+            unchecked = [x["activity_id"] for x in inputs if x.get("workout_error")]
+            if unchecked:
+                result["equipment_unchecked_activities"] = unchecked
             return json.dumps(result, indent=2)
         except Exception as e:
             return f"Error estimating CSS: {str(e)}"
@@ -3337,7 +3400,7 @@ def register_tools(app):
                     ),
                 }, indent=2)
 
-            activity_id = int(activity_id)
+            activity_id = numeric_id(activity_id, "activity_id")
             os.makedirs(download_dir, exist_ok=True)
 
             data = garmin_client.download_activity(

@@ -90,17 +90,17 @@ def test_css_fit_recovers_a_known_critical_speed():
 
 
 def test_two_point_fit_equals_classic_test():
-    slow = {"lapDTOs": [swim(1, 200, 120), swim(2, 400, 130)]}
+    slow = {"lapDTOs": [swim(1, 200, 120), swim(2, 400, 108)]}
     fast = {"lapDTOs": [swim(1, 200, 100)]}
     result = estimate_css([{"activity_id": 1, "splits": slow}, {"activity_id": 2, "splits": fast}])
     used = {p["distance_m"]: p["activity_id"] for p in result["critical_speed_fit"]["efforts_used"]}
     assert used == {200: 2, 400: 1}
-    assert result["css_seconds_per_100m"] == pytest.approx((520 - 200) / 2, abs=0.1)
+    assert result["css_seconds_per_100m"] == pytest.approx((432 - 200) / 2, abs=0.1)
 
 
 def test_riegel_from_short_training_efforts():
     # Live 26/12: best continuous 150 m in 163.4 s, no effort of 300 m.
-    splits = {"lapDTOs": [swim(1, 100, 90), swim(2, 150, 163.4 / 1.5)]}
+    splits = {"lapDTOs": [swim(1, 100, 104), swim(2, 150, 163.4 / 1.5)]}
     result = estimate_css([{"activity_id": 1, "date": "2026-12-26", "splits": splits}])
     assert result["status"] == "estimated"
     assert result["method_used"] == "riegel_extrapolation"
@@ -179,3 +179,132 @@ async def test_estimate_css_tool_filters_pool_swims_and_reports_failures():
     client.get_activities.return_value = []
     result = await _app(client).call_tool("estimate_css", {})
     assert result[0][0].text == "No lap_swimming activities found."
+
+
+
+def _step(key, equipment_id=0):
+    return {"type": "ExecutableStepDTO", "stepType": {"stepTypeKey": key},
+            "equipmentType": {"equipmentTypeId": equipment_id}}
+
+
+def _equipment_workout():
+    # FIT numbering: 0 warmup (fins), 1 swim, 2 rest, 3 repeat marker, 4 cooldown.
+    return {"workoutSegments": [{"workoutSteps": [
+        _step("warmup", 1),
+        {"type": "RepeatGroupDTO", "workoutSteps": [_step("interval"), _step("rest")]},
+        _step("cooldown"),
+    ]}]}
+
+
+def test_fit_step_index_puts_repeat_after_children():
+    from garmin_mcp.swim_analysis import fit_step_index
+    index = fit_step_index(_equipment_workout())
+    assert sorted(index) == [0, 1, 2, 4]
+    assert index[2]["stepType"]["stepTypeKey"] == "rest"
+    assert index[4]["stepType"]["stepTypeKey"] == "cooldown"
+
+
+def test_equipment_step_indexes():
+    from garmin_mcp.swim_analysis import equipment_step_indexes, step_equipment
+    assert equipment_step_indexes(_equipment_workout()) == {0}
+    assert step_equipment({"equipmentType": {"equipmentTypeId": 4}}) == "pull_buoy"
+    assert step_equipment({"equipmentType": {"equipmentTypeId": 0}}) is None
+
+
+def test_find_workout_id():
+    from garmin_mcp.swim_analysis import find_workout_id
+    assert find_workout_id({"metadataDTO": {"associatedWorkoutId": 77}}) == 77
+    assert find_workout_id({"summaryDTO": {"distance": 1}}) is None
+
+@pytest.mark.parametrize("hundred_s, four_hundred_s, expected", [
+    # Review on #573: hard 100s plus an easy 400 must not give a CSS slower than the 400 itself.
+    (90, 480, riegel_css(100, 90)),
+    # An easy 100 next to a hard 400: D' comes out negative, so the fit is rejected.
+    (120, 400, riegel_css(400, 400)),
+])
+def test_fit_needs_equally_hard_efforts(hundred_s, four_hundred_s, expected):
+    splits = {"lapDTOs": [swim(1, 100, hundred_s), swim(2, 400, four_hundred_s / 4)]}
+    result = estimate_css([{"activity_id": 1, "splits": splits}])
+    assert result["method_used"] == "riegel_extrapolation"
+    assert result["css_seconds_per_100m"] == pytest.approx(expected, abs=0.1)
+    assert result["css_seconds_per_100m"] < four_hundred_s / 4 or hundred_s > 100
+    assert "critical_speed_fit" not in result
+
+
+def test_fit_still_used_for_a_genuine_test_set():
+    # Hard 100 (85 s), 200 (180 s) and 400 (380 s): Riegel estimates within 12% of each other.
+    splits = {"lapDTOs": [swim(1, 100, 85), swim(2, 200, 90), swim(3, 400, 95)]}
+    result = estimate_css([{"activity_id": 1, "splits": splits}])
+    assert result["method_used"] == "critical_speed_fit"
+    assert 0 <= result["critical_speed_fit"]["d_prime_m"] <= 60
+
+
+def test_equipment_steps_are_left_out_of_css():
+    # Live 31/12: the fastest 200 m was the warm-up with fins at heart rate 104.
+    splits = {"lapDTOs": [swim(1, 200, 100, step=0), swim(2, 200, 112, step=2)]}
+    with_fins = estimate_css([{"activity_id": 1, "splits": splits}])
+    without = estimate_css([{"activity_id": 1, "splits": splits, "exclude_steps": {0}}])
+    assert with_fins["riegel_extrapolation"]["source_effort"]["lap_number"] == 1
+    assert without["riegel_extrapolation"]["source_effort"]["lap_number"] == 2
+
+
+def test_single_length_with_double_strokes_is_a_missed_length():
+    # Live 31/12: 25 m in 60 s with 24 strokes, against about 11 strokes and 28 s.
+    def length(seconds, strokes):
+        return {"distance": 25.0, "duration": seconds, "swimStroke": "FREESTYLE",
+                "totalNumberOfStrokes": strokes, "averageSWOLF": seconds + strokes}
+    laps = [{"lapIndex": i, "distance": 50.0, "duration": 56.0, "lengthDTOs": [length(28, 11), length(28, 12)]}
+            for i in range(1, 6)]
+    laps.append({"lapIndex": 6, "distance": 25.0, "duration": 59.8, "lengthDTOs": [length(59.8, 24)]})
+    summary = analyze_laps({"lapDTOs": laps})["summary"]
+    assert summary["possible_missed_length_laps"] == [6]
+    assert summary["estimated_missed_m"] == 25
+    assert [e["lap_number"] for e in continuous_efforts({"lapDTOs": laps})] == [1, 2, 3, 4, 5]
+
+
+def test_slow_easy_length_with_normal_strokes_is_not_missed():
+    def length(seconds, strokes):
+        return {"distance": 25.0, "duration": seconds, "swimStroke": "FREESTYLE", "totalNumberOfStrokes": strokes}
+    laps = [{"lapIndex": i, "distance": 50.0, "duration": 56.0, "lengthDTOs": [length(28, 11), length(28, 12)]}
+            for i in range(1, 6)]
+    laps.append({"lapIndex": 6, "distance": 25.0, "duration": 50.0, "lengthDTOs": [length(50, 12)]})
+    assert analyze_laps({"lapDTOs": laps})["summary"]["possible_missed_length_laps"] == []
+
+
+def test_impossibly_fast_drill_is_a_correction():
+    # Live 31/12: a 25 m drill entered mid-session, recorded in 14.4 s with no heart rate.
+    result = analyze_laps({"lapDTOs": [swim(1, 100, 100), lap(2, [(14.4, "DRILL")]), lap(3, [(36.0, "DRILL")])]})
+    assert result["summary"]["distance_correction_laps"] == [2]
+    assert result["summary"]["by_stroke"]["DRILL"]["distance_m"] == 25
+
+
+def test_yard_pool_repeats_count():
+    yard = 22.86
+    lengths = [{"distance": yard, "duration": 22.0, "swimStroke": "FREESTYLE", "totalNumberOfStrokes": 10}] * 4
+    splits = {"lapDTOs": [{"lapIndex": 1, "distance": yard * 4, "duration": 88.0, "lengthDTOs": lengths}]}
+    assert estimate_css([{"activity_id": 1, "splits": splits}])["status"] == "estimated"
+
+
+@pytest.mark.asyncio
+async def test_estimate_css_reports_rate_limit_and_stops():
+    client = Mock()
+    client.get_activities.return_value = [
+        {"activityId": i, "activityType": {"typeKey": "lap_swimming"}} for i in (1, 2, 3)]
+    client.get_activity_splits.side_effect = RuntimeError("429 Client Error: Too Many Requests")
+    data = json.loads((await _app(client).call_tool("estimate_css", {}))[0][0].text)
+    assert data["status"] == "fetch_failed"
+    assert "rate limit" in data["message"]
+    assert client.get_activity_splits.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_estimate_css_tool_excludes_equipment_steps():
+    workout = {"workoutSegments": [{"workoutSteps": [_step("warmup", 1), _step("interval")]}]}
+    client = Mock()
+    client.get_activities.return_value = [
+        {"activityId": 1, "activityType": {"typeKey": "lap_swimming"}, "workoutId": 9}]
+    client.get_activity_splits.return_value = {"lapDTOs": [swim(1, 200, 100, step=0), swim(2, 200, 112, step=1)]}
+    client.get_workout_by_id.return_value = workout
+    data = json.loads((await _app(client).call_tool("estimate_css", {}))[0][0].text)
+    assert data["riegel_extrapolation"]["source_effort"]["lap_number"] == 2
+    client.get_workout_by_id.assert_called_once_with(9)

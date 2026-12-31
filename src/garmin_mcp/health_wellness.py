@@ -24,7 +24,7 @@ def _lifestyle_entry(log: Dict[str, Any]) -> Dict[str, Any]:
     """One behaviour as name/category, plus amounts actually logged."""
     entry: Dict[str, Any] = {"name": log.get("name"), "category": log.get("category")}
     amounts = {
-        d.get("subTypeName"): d["amount"]
+        d.get("subTypeName") or "amount": d["amount"]
         for d in log.get("details") or []
         if isinstance(d, dict) and d.get("amount")
     }
@@ -1604,7 +1604,10 @@ def register_tools(app):
         the range and returns an error identifying the failed date.
         Each day lists only the behaviours marked YES (with drink amounts for
         quantity behaviours such as caffeine and alcohol). Days the user has
-        not filled in are listed under ``not_logged`` instead.
+        not filled in are listed under ``not_logged`` instead. On a partly
+        filled day, unanswered behaviours are left out, so a behaviour missing
+        from ``yes`` is not necessarily a NO; set include_no to see the
+        explicit NO answers.
 
         Args:
             start_date: First date in YYYY-MM-DD format

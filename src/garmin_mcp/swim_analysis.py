@@ -13,17 +13,31 @@ Two recording quirks are handled:
   lengths that are impossibly fast (live: 175 m in 1 s). Such drill lengths
   count toward the recorded distance, but never toward pace, SWOLF or CSS.
   Impossibly fast lengths of any other stroke are treated as glitches.
+  A drill length faster than any real drill (live: 25 m in 14 s with no heart
+  rate, entered mid-session) is a correction too.
 - Missed lengths. A length that takes much longer than the others in its lap
-  usually hides an uncounted length (two lengths recorded as one). The lap is
-  flagged and left out of CSS estimates, because its pace is wrong.
+  usually hides an uncounted length (two lengths recorded as one). A one- or
+  two-length lap has nothing to compare with inside the lap, so a length with
+  about twice the session's usual strokes and time is flagged too (live: 25 m
+  in 60 s with 24 strokes, against 11 strokes and 28 s). The lap is flagged,
+  the missing distance is estimated, and the lap is left out of CSS estimates
+  and effort paces, because its pace is wrong.
+
+Distances are in metres; a yard pool's lengths are 22.86 m, so the effort
+thresholds below accept 100, 150 and 300 yard repeats.
 """
 import math
 import statistics
 
 MAX_PLAUSIBLE_SPEED = 2.2      # m/s; faster than any human, so not a real swim
+MAX_PLAUSIBLE_DRILL_SPEED = 1.2  # m/s (1:23/100 m); drills are far slower
 MISSED_LENGTH_RATIO = 1.6      # a length this much slower than the lap median
-MIN_CSS_EFFORT_M = 100         # shorter efforts are too sprint-biased
-MIN_FIT_LONGEST_EFFORT_M = 300 # the critical-speed fit needs one long effort
+MIN_CSS_EFFORT_M = 90          # 100 m or 100 yd (91.44 m); shorter efforts are too sprint-biased
+PREFERRED_EFFORT_M = 135       # 150 m or 150 yd (137.16 m)
+MIN_FIT_LONGEST_EFFORT_M = 270 # 300 m or 300 yd; the critical-speed fit needs one long effort
+FIT_AGREEMENT = 1.12           # fit efforts must predict a CSS within 12% of the best one
+MAX_D_PRIME_M = 60.0           # swimmers' D' is about 10-40 m; more means the efforts disagree
+SHORT_EFFORT_BIAS = 1.05       # a 100 m effort's Riegel CSS is this much too fast, at least
 RIEGEL_EXPONENT = 1.05         # fatigue exponent for recreational swimmers
 RIEGEL_RANGE = (1.03, 1.08)    # 1.03: Riegel's swimming world-record fit; 1.08: steep fade
 
@@ -56,6 +70,8 @@ def _length(length):
         kind = "swim" if distance > 0 and stroke is not None else "idle"
     else:
         kind = "correction" if stroke == "DRILL" else "glitch"
+    if kind == "swim" and stroke == "DRILL" and duration > 0 and distance / duration > MAX_PLAUSIBLE_DRILL_SPEED:
+        kind = "correction"
     return {
         "distance_m": distance, "duration_s": duration, "stroke": stroke, "kind": kind,
         "strokes": _num(length.get("totalNumberOfStrokes")),
@@ -63,16 +79,44 @@ def _length(length):
     }
 
 
-def _classify_lap(lap):
-    """Lengths of one lap, split into swum, correction and glitch lengths."""
+def session_reference(splits: dict) -> dict:
+    """Median strokes and time of one length, per stroke, over the whole swim."""
+    by_stroke: dict = {}
+    for lap in (splits or {}).get("lapDTOs") or []:
+        for length in (_length(x) for x in lap.get("lengthDTOs") or []):
+            if length["kind"] == "swim" and length["strokes"]:
+                by_stroke.setdefault(length["stroke"], []).append(length)
+    return {stroke: (statistics.median(x["strokes"] for x in lengths),
+                     statistics.median(x["duration_s"] for x in lengths))
+            for stroke, lengths in by_stroke.items() if len(lengths) >= 8}
+
+
+def _missed_count(length, median_s):
+    return max(1, round(length["duration_s"] / median_s) - 1) if median_s > 0 else 1
+
+
+def _classify_lap(lap, reference=None):
+    """Lengths of one lap, split into swum, correction and glitch lengths, and
+    the number of lengths the watch probably missed."""
     lengths = [_length(x) for x in lap.get("lengthDTOs") or []]
     swum = [x for x in lengths if x["kind"] == "swim"]
     corrections = [x for x in lengths if x["kind"] == "correction"]
     glitches = [x for x in lengths if x["kind"] == "glitch"]
-    missed = False
+    missed = 0
+    flagged = set()
     if len(swum) >= 3:
         median = statistics.median(x["duration_s"] for x in swum)
-        missed = any(x["duration_s"] > MISSED_LENGTH_RATIO * median for x in swum)
+        for i, x in enumerate(swum):
+            if x["duration_s"] > MISSED_LENGTH_RATIO * median:
+                flagged.add(i)
+                missed += _missed_count(x, median)
+    for i, x in enumerate(swum):
+        ref = (reference or {}).get(x["stroke"])
+        if i in flagged or not ref or not x["strokes"]:
+            continue
+        ref_strokes, ref_seconds = ref
+        if x["strokes"] >= MISSED_LENGTH_RATIO * ref_strokes and x["duration_s"] >= MISSED_LENGTH_RATIO * ref_seconds:
+            missed += _missed_count(x, ref_seconds)
     return swum, corrections, glitches, missed
 
 
@@ -82,9 +126,11 @@ def analyze_laps(splits: dict, include_lengths: bool = False) -> dict:
     swim_m = swim_s = rest_s = correction_m = 0.0
     swolf_sum = swolf_count = 0.0
     glitch_laps, correction_laps, missed_laps = [], [], []
+    missed_m = 0.0
+    reference = session_reference(splits)
     for lap in (splits or {}).get("lapDTOs") or []:
         index = lap.get("lapIndex")
-        swum, corrections, glitches, missed = _classify_lap(lap)
+        swum, corrections, glitches, missed = _classify_lap(lap, reference)
         if corrections:
             correction_m += sum(x["distance_m"] for x in corrections)
             correction_laps.append(index)
@@ -119,6 +165,8 @@ def analyze_laps(splits: dict, include_lengths: bool = False) -> dict:
         }
         if missed:
             entry["possible_missed_length"] = True
+            entry["estimated_missed_m"] = missed * swum[0]["distance_m"]
+            missed_m += entry["estimated_missed_m"]
             missed_laps.append(index)
         if include_lengths:
             entry["lengths"] = [{k: x[k] for k in ("distance_m", "duration_s", "stroke", "strokes", "swolf")}
@@ -155,17 +203,26 @@ def analyze_laps(splits: dict, include_lengths: bool = False) -> dict:
             "distance_correction_laps": correction_laps,
             "excluded_glitch_laps": sorted(set(glitch_laps)),
             "possible_missed_length_laps": missed_laps,
+            "estimated_missed_m": missed_m,
         },
         "by_workout_step": sorted(by_step.values(), key=lambda x: x["workout_step_index"]),
         "laps": laps_out,
     }
 
 
-def continuous_efforts(splits: dict, stroke: str = "FREESTYLE") -> list[dict]:
-    """Clean continuous single-stroke swims (one lap each) for CSS estimates."""
+def continuous_efforts(splits: dict, stroke: str = "FREESTYLE", exclude_steps=None) -> list[dict]:
+    """Clean continuous single-stroke swims (one lap each) for CSS estimates.
+
+    exclude_steps: workout step indexes to leave out, such as steps swum with
+    fins or a pull buoy (see equipment_step_indexes).
+    """
     efforts = []
+    exclude_steps = set(exclude_steps or ())
+    reference = session_reference(splits)
     for lap in (splits or {}).get("lapDTOs") or []:
-        swum, corrections, glitches, missed = _classify_lap(lap)
+        if lap.get("wktStepIndex") is not None and lap.get("wktStepIndex") in exclude_steps:
+            continue
+        swum, corrections, glitches, missed = _classify_lap(lap, reference)
         if not swum or glitches or missed or any(x["stroke"] != stroke for x in swum):
             continue
         distance = sum(x["distance_m"] for x in swum)
@@ -211,12 +268,34 @@ def _critical_speed_fit(points):
             "r_squared": round(1 - ss_res / ss_tot, 4) if ss_tot else None, "points": n}
 
 
+def _effort_css(effort):
+    return riegel_css(effort["distance_m"], effort["duration_s"])
+
+
 def _best_riegel_effort(efforts):
-    """The effort that predicts the fastest CSS, preferring 150 m or more."""
+    """The effort that predicts the fastest CSS.
+
+    Efforts of 150 m or more are preferred, because shorter ones overestimate
+    CSS. A shorter effort still wins when, even allowing for that bias, it
+    predicts a faster CSS: then the long efforts were not hard ones.
+    """
     if not efforts:
         return None
-    long_enough = [e for e in efforts if e["distance_m"] >= 150] or efforts
-    return min(long_enough, key=lambda e: riegel_css(e["distance_m"], e["duration_s"]))
+    best = min(efforts, key=_effort_css)
+    long_enough = [e for e in efforts if e["distance_m"] >= PREFERRED_EFFORT_M]
+    if not long_enough:
+        return best
+    best_long = min(long_enough, key=_effort_css)
+    return best if _effort_css(best) * SHORT_EFFORT_BIAS < _effort_css(best_long) else best_long
+
+
+def _agreeing_points(points):
+    """Fit points whose own Riegel CSS is close to the best one: an easy long swim
+    next to hard short ones would otherwise drag the fitted CS down."""
+    if not points:
+        return []
+    best = min(_effort_css(p) for p in points)
+    return [p for p in points if _effort_css(p) <= best * FIT_AGREEMENT]
 
 
 def estimate_css(activities: list[dict]) -> dict:
@@ -234,7 +313,8 @@ def estimate_css(activities: list[dict]) -> dict:
     """
     per_activity, all_efforts, best_by_distance = [], [], {}
     for activity in activities:
-        efforts = [e for e in continuous_efforts(activity.get("splits")) if e["distance_m"] >= MIN_CSS_EFFORT_M]
+        efforts = [e for e in continuous_efforts(activity.get("splits"), exclude_steps=activity.get("exclude_steps"))
+                   if e["distance_m"] >= MIN_CSS_EFFORT_M]
         for effort in efforts:
             tagged = {**effort, "activity_id": activity.get("activity_id"), "date": activity.get("date")}
             all_efforts.append(tagged)
@@ -250,25 +330,38 @@ def estimate_css(activities: list[dict]) -> dict:
     caveats = [
         "Estimated from training laps, not a CSS test (continuous 400 m and 200 m, CSS = (T400 - T200) / 2). "
         "Efforts that were not near-maximal make the estimate slower than a tested CSS.",
-        "Only clean continuous freestyle laps count: drills, mixed strokes, distance corrections and laps "
-        "with a possible missed length are left out.",
+        "Only clean continuous freestyle laps count: drills, mixed strokes, distance corrections, laps "
+        "with a possible missed length and workout steps swum with equipment (fins, pull buoy, paddles) "
+        "are left out.",
     ]
     result = {"activities_considered": len(activities), "per_activity": per_activity, "caveats": caveats}
 
-    points = sorted(best_by_distance.values(), key=lambda x: x["distance_m"])
+    all_points = sorted(best_by_distance.values(), key=lambda x: x["distance_m"])
+    points = _agreeing_points(all_points)
     fit = None
     if len(points) >= 2 and points[-1]["distance_m"] >= MIN_FIT_LONGEST_EFFORT_M:
         fit = _critical_speed_fit(points)
+        if fit and not 0 <= fit["d_prime_m"] <= MAX_D_PRIME_M:
+            result["critical_speed_fit_rejected"] = {
+                **fit, "reason": f"D' of {fit['d_prime_m']} m is outside 0-{MAX_D_PRIME_M:g} m, so the efforts "
+                                 "were not equally hard."}
+            fit = None
         if fit:
             fit["efforts_used"] = points
             result["critical_speed_fit"] = fit
+    dropped = [p for p in all_points if p not in points]
+    if dropped:
+        result["fit_efforts_left_out"] = [
+            {**{k: p[k] for k in ("distance_m", "duration_s", "activity_id", "date")},
+             "reason": "its own CSS estimate is more than 12% slower than the best effort's, so it was not a hard effort"}
+            for p in dropped]
 
     best = _best_riegel_effort(all_efforts)
     if best:
         riegel = {"exponent": RIEGEL_EXPONENT, "exponent_range": list(RIEGEL_RANGE),
                   "source_effort": best, **_riegel_estimate(best)}
         result["riegel_extrapolation"] = riegel
-        if best["distance_m"] < 150:
+        if best["distance_m"] < PREFERRED_EFFORT_M:
             caveats.append("The best effort is only 100 m: short efforts overestimate CSS (studies report up to "
                            "about 9% too fast). A 150-200 m effort gives a sounder estimate.")
 
@@ -277,8 +370,6 @@ def estimate_css(activities: list[dict]) -> dict:
                       css_seconds_per_100m=fit["css_seconds_per_100m"], css_pace=fit["css_pace"])
         if fit["points"] == 2:
             caveats.append("Only two distances: the fit passes through both exactly, so r_squared says nothing.")
-        if fit["d_prime_m"] < 0:
-            caveats.append("D' is negative: the short efforts were relatively slow, so CS is overestimated.")
     elif best:
         result.update(status="estimated", method_used="riegel_extrapolation",
                       css_seconds_per_100m=riegel["css_seconds_per_100m"], css_pace=riegel["css_pace"],
@@ -287,5 +378,69 @@ def estimate_css(activities: list[dict]) -> dict:
                        "swimming world records; recreational swimmers fade more. The range shows what that choice changes.")
     else:
         result.update(status="insufficient_data",
-                      message=f"No clean continuous freestyle lap of {MIN_CSS_EFFORT_M} m or more was found.")
+                      message="No clean continuous freestyle lap of 100 m (or 100 yd) or more was found.")
     return result
+
+
+def _block_key(block, key):
+    return block.get(key) if isinstance(block, dict) else None
+
+
+
+def step_equipment(step: dict) -> str | None:
+    """The swim equipment of a step (fins, pull_buoy, ...), or None."""
+    key = _block_key(step.get("equipmentType"), "equipmentTypeKey")
+    if key:
+        return None if key == "none" else key
+    from garmin_mcp.swimming import EQUIPMENT
+    value = _num(_block_key(step.get("equipmentType"), "equipmentTypeId"))
+    return EQUIPMENT.get(int(value)) or f"equipment_{int(value)}" if value else None
+
+
+def equipment_step_indexes(workout: dict) -> set[int]:
+    """Watch step indexes of the steps swum with equipment."""
+    return {i for i, step in fit_step_index(workout).items() if step_equipment(step)}
+
+
+def fit_step_index(workout: dict) -> dict[int, dict]:
+    """Map a lap's wktStepIndex to the workout step it was swum under.
+
+    The watch numbers steps as the FIT file lists them: a repeat comes after
+    its children ("repeat from step N"), not before as in Garmin Connect's
+    JSON. Verified against a real swim on 2026-12-28.
+    """
+    index: dict[int, dict] = {}
+    counter = 0
+
+    def walk(steps):
+        nonlocal counter
+        for step in steps or []:
+            if not isinstance(step, dict):
+                continue
+            if step.get("type") == "RepeatGroupDTO" or step.get("workoutSteps"):
+                walk(step.get("workoutSteps"))
+                counter += 1  # the repeat marker itself
+                continue
+            index[counter] = step
+            counter += 1
+
+    for segment in workout.get("workoutSegments") or []:
+        walk(segment.get("workoutSteps"))
+    return index
+
+
+
+def find_workout_id(activity: object, depth: int = 0) -> int | None:
+    """The structured workout an activity followed, if Garmin recorded it."""
+    if depth > 3 or not isinstance(activity, dict):
+        return None
+    for key in ("associatedWorkoutId", "workoutId"):
+        value = activity.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    for value in activity.values():
+        if isinstance(value, dict):
+            found = find_workout_id(value, depth + 1)
+            if found:
+                return found
+    return None
