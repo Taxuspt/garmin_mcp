@@ -17,8 +17,12 @@ ADDITIVE_TOOLS = frozenset(
         "add_body_composition",
         "add_gear_to_activity",
         "add_hydration_data",
+        "add_jet_lag_trip",
         "add_weigh_in",
         "add_weigh_in_with_timestamps",
+        "copy_workout",
+        "create_calendar_event",
+        "create_calendar_note",
         "create_custom_food",
         "create_manual_activity",
         "create_run_interval_workout",
@@ -31,6 +35,7 @@ ADDITIVE_TOOLS = frozenset(
         "log_food",
         "push_workout_to_device",
         "request_reload",
+        "schedule_training_plan",
         "schedule_week",
         "schedule_workout",
         "schedule_workouts",
@@ -50,9 +55,14 @@ ADDITIVE_TOOLS = frozenset(
 DESTRUCTIVE_TOOLS = frozenset(
     {
         "delete_activity",
+        "delete_blood_pressure",
+        "delete_calendar_event",
+        "delete_calendar_note",
         "delete_course",
         "delete_custom_food",
         "delete_food_log",
+        "delete_jet_lag_trip",
+        "delete_training_plan",
         "delete_weigh_ins",
         "delete_workout",
         "delete_workouts",
@@ -67,22 +77,73 @@ DESTRUCTIVE_TOOLS = frozenset(
         "set_activity_feel",
         "set_activity_name",
         "set_activity_type",
+        "set_pool_swim_length_count",
+        "set_course_privacy",
         "set_heart_rate_zones",
         "set_power_zones",
         "set_nutrition_daily_settings",
         "set_perceived_effort",
         "unschedule_workout",
         "unschedule_workouts",
+        "update_calendar_event",
+        "update_calendar_note",
         "update_custom_food",
+        "update_jet_lag_trip",
+        "update_workout",
     }
 )
 
 
-# These tools are explicitly documented as safe to repeat with the same
-# arguments. Batch scheduling can also upload an inline workout, so it is
-# intentionally excluded even though its existing-workout path is guarded.
+# Write tools that are safe to repeat with the same arguments: a second call
+# leaves Garmin (or the local file) in the same state as the first. Setters,
+# deletes by id, links and unlinks, and downloads that overwrite the same file
+# belong here. Tools that add a new record on every call (add, create, log,
+# upload, push) do not. Batch scheduling can also upload an inline workout,
+# so it is intentionally excluded even though its existing-workout path is
+# guarded. Read-only tools are always idempotent and are not listed.
 IDEMPOTENT_TOOLS = frozenset(
-    {"reschedule_workout", "schedule_week", "schedule_workout"}
+    {
+        "add_gear_to_activity",
+        "delete_activity",
+        "delete_calendar_event",
+        "delete_calendar_note",
+        "delete_course",
+        "delete_custom_food",
+        "delete_food_log",
+        "delete_jet_lag_trip",
+        "delete_training_plan",
+        "delete_weigh_ins",
+        "delete_workout",
+        "delete_workouts",
+        "download_activity_file",
+        "download_course_gpx",
+        "download_workout",
+        "remove_gear_from_activity",
+        "request_reload",
+        "reschedule_workout",
+        "schedule_week",
+        "schedule_workout",
+        "set_activity_description",
+        "set_activity_event_type",
+        "set_activity_exercise_sets",
+        "set_activity_feel",
+        "set_activity_name",
+        "set_activity_type",
+        "set_pool_swim_length_count",
+        "set_course_privacy",
+        "set_fit_download_dir",
+        "set_heart_rate_zones",
+        "set_nutrition_daily_settings",
+        "set_perceived_effort",
+        "set_power_zones",
+        "unschedule_workout",
+        "unschedule_workouts",
+        "update_calendar_event",
+        "update_calendar_note",
+        "update_custom_food",
+        "update_jet_lag_trip",
+        "update_workout",
+    }
 )
 
 
@@ -126,6 +187,7 @@ READ_ONLY_TOOLS = frozenset(
         "get_body_battery_events",
         "get_body_composition",
         "get_calendar_events",
+        "get_calendar_notes",
         "get_course_details",
         "get_courses",
         "get_custom_food_serving_units",
@@ -157,6 +219,8 @@ READ_ONLY_TOOLS = frozenset(
         "get_hrv_trend",
         "get_hydration_data",
         "get_inprogress_virtual_challenges",
+        "get_jet_lag_status",
+        "get_jet_lag_trips",
         "get_lactate_threshold",
         "get_lifestyle_logging_data",
         "get_lifestyle_logging_range",
@@ -197,6 +261,7 @@ READ_ONLY_TOOLS = frozenset(
         "get_training_load_balance",
         "get_training_load_trend",
         "get_training_plan_workouts",
+        "get_training_plans",
         "get_training_readiness",
         "get_training_status",
         "get_unit_system",
@@ -211,6 +276,7 @@ READ_ONLY_TOOLS = frozenset(
         "get_workout_by_id",
         "get_workouts",
         "search_foods",
+        "search_training_plans",
     }
 )
 
@@ -236,6 +302,6 @@ def annotations_for(name: str) -> ToolAnnotations | None:
     return ToolAnnotations(
         readOnlyHint=read_only,
         destructiveHint=destructive,
-        idempotentHint=name in IDEMPOTENT_TOOLS if not read_only else None,
+        idempotentHint=read_only or name in IDEMPOTENT_TOOLS,
         openWorldHint=name not in LOCAL_ONLY_TOOLS,
     )

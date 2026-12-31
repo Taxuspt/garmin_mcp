@@ -6,6 +6,7 @@ Tests activity management tools using FastMCP integration with mocked Garmin API
 import json
 import pytest
 from unittest.mock import Mock
+from garminconnect import GarminConnectConnectionError
 from mcp.server.fastmcp import FastMCP
 
 from garmin_mcp import activity_management
@@ -404,6 +405,344 @@ async def test_set_activity_feel_rejects_invalid_value(
 
     mock_garmin_client.client.put.assert_not_called()
     assert result[0][0].text == "feel must be one of 0, 25, 50, 75, 100"
+
+
+def _mock_pool_swim(mock_garmin_client, lengths=41, distance=1025.0):
+    mock_garmin_client.get_activity.return_value = {
+        "activityId": 25195865154,
+        "activityName": "Pool Swim",
+        "activityTypeDTO": {"typeKey": "lap_swimming"},
+        "summaryDTO": {
+            "distance": distance,
+            "numberOfActiveLengths": lengths,
+            "poolLength": 25.0,
+            "unitOfPoolLength": {"unitKey": "meter"},
+        },
+    }
+    mock_garmin_client.get_activity_splits.return_value = {
+        "activityId": 25195865154,
+        "lapDTOs": [
+            {
+                "lapIndex": 1,
+                "distance": distance,
+                "numberOfActiveLengths": lengths,
+                "lengthDTOs": [{"lengthIndex": i + 1} for i in range(lengths)],
+            }
+        ],
+    }
+
+
+def _mock_pool_swim_write(mock_garmin_client, saved_summary):
+    """Mock a 41-length swim whose summary is ``saved_summary`` after the PUT."""
+    _mock_pool_swim(mock_garmin_client)
+    before = mock_garmin_client.get_activity.return_value
+    mock_garmin_client.get_activity.side_effect = [
+        before, {**before, "summaryDTO": saved_summary}
+    ]
+    mock_garmin_client.garmin_connect_activity = "/activity-service/activity"
+    mock_garmin_client.client.put.return_value = {}
+
+
+@pytest.mark.asyncio
+async def test_set_pool_swim_length_count_previews_without_writing(
+    app_with_activity_management, mock_garmin_client
+):
+    _mock_pool_swim(mock_garmin_client)
+
+    result = await app_with_activity_management.call_tool(
+        "set_pool_swim_length_count",
+        {"activity_id": 25195865154, "active_lengths": 40},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["confirmation_required"] is True
+    assert data["current_active_lengths"] == 41
+    assert data["requested_active_lengths"] == 40
+    assert data["effective_pool_length_meters"] == 25.0
+    assert data["target_distance_meters"] == 1000.0
+    assert data["lengths_delta"] == -1
+    mock_garmin_client.client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_pool_swim_length_count_updates_count_and_distance(
+    app_with_activity_management, mock_garmin_client
+):
+    _mock_pool_swim_write(
+        mock_garmin_client, {"numberOfActiveLengths": 40, "distance": 1000.0}
+    )
+
+    result = await app_with_activity_management.call_tool(
+        "set_pool_swim_length_count",
+        {"activity_id": 25195865154, "active_lengths": 40, "confirm": True},
+    )
+
+    mock_garmin_client.client.put.assert_called_once_with(
+        "connectapi",
+        "/activity-service/activity/25195865154",
+        json={
+            "activityId": 25195865154,
+            "summaryDTO": {"numberOfActiveLengths": 40, "distance": 1000.0},
+        },
+        api=True,
+    )
+    data = json.loads(result[0][0].text)
+    assert data["success"] is True
+    assert data["changed"] is True
+    assert data["verified"] is True
+    assert data["saved"] == {"active_lengths": 40, "distance_meters": 1000.0}
+    assert mock_garmin_client.get_activity.call_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "saved_summary",
+    [
+        {"numberOfActiveLengths": 41, "distance": 1025.0},
+        {"numberOfActiveLengths": 41, "distance": 1000.0},
+        {"numberOfActiveLengths": 40, "distance": 1025.0},
+        {"distance": 1000.0},
+        {"numberOfActiveLengths": 40},
+    ],
+    ids=["ignored", "count-ignored", "distance-ignored", "no-count", "no-distance"],
+)
+async def test_set_pool_swim_length_count_reports_read_back_mismatch(
+    app_with_activity_management, mock_garmin_client, saved_summary
+):
+    _mock_pool_swim_write(mock_garmin_client, saved_summary)
+
+    result = await app_with_activity_management.call_tool(
+        "set_pool_swim_length_count",
+        {"activity_id": 25195865154, "active_lengths": 40, "confirm": True},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["success"] is False
+    assert data["write_committed"] is True
+    assert data["verified"] is False
+    assert "not confirmed" in data["message"]
+    assert data["requested_active_lengths"] == 40
+    assert data["target_distance_meters"] == 1000.0
+    assert data["saved"] == {
+        "active_lengths": saved_summary.get("numberOfActiveLengths"),
+        "distance_meters": saved_summary.get("distance"),
+    }
+    mock_garmin_client.client.put.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_back", [Exception("API Error 503"), {}])
+async def test_set_pool_swim_length_count_reports_failed_read_back(
+    app_with_activity_management, mock_garmin_client, read_back
+):
+    _mock_pool_swim_write(mock_garmin_client, {})
+    before = mock_garmin_client.get_activity.return_value
+    mock_garmin_client.get_activity.side_effect = [before, read_back]
+
+    result = await app_with_activity_management.call_tool(
+        "set_pool_swim_length_count",
+        {"activity_id": 25195865154, "active_lengths": 40, "confirm": True},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["success"] is False
+    assert data["write_committed"] is True
+    assert data["verified"] is False
+    assert "not confirmed" in data["message"]
+    assert data["confirmation_error"]
+    mock_garmin_client.client.put.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, committed", [(400, False), (503, "unknown")]
+)
+async def test_set_pool_swim_length_count_reports_failed_put(
+    app_with_activity_management, mock_garmin_client, status, committed
+):
+    _mock_pool_swim(mock_garmin_client)
+    mock_garmin_client.garmin_connect_activity = "/activity-service/activity"
+    mock_garmin_client.client.put.side_effect = GarminConnectConnectionError(
+        f"API Error {status} - rejected"
+    )
+
+    result = await app_with_activity_management.call_tool(
+        "set_pool_swim_length_count",
+        {"activity_id": 25195865154, "active_lengths": 40, "confirm": True},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "error"
+    assert data["upstream_status"] == status
+    assert data["write_committed"] == committed
+    assert "success" not in data
+    mock_garmin_client.client.put.assert_called_once()
+    mock_garmin_client.get_activity.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "unit, distance, expected",
+    [
+        ("meter", 1025.0, {
+            "current_total_pace": "2:00 /100m",
+            "new_total_pace": "2:03 /100m",
+            "current_moving_pace": "1:40 /100m",
+            "new_moving_pace": "1:42 /100m",
+            "garmin_stored_pace": "1:40 /100m",
+        }),
+        # 41 lengths of a 25 yd pool
+        ("yard", 937.26, {
+            "current_total_pace": "2:00 /100yd",
+            "new_total_pace": "2:03 /100yd",
+            "current_moving_pace": "1:40 /100yd",
+            "new_moving_pace": "1:42 /100yd",
+            "garmin_stored_pace": "1:31 /100yd",
+        }),
+    ],
+)
+async def test_set_pool_swim_length_count_previews_pace(
+    app_with_activity_management, mock_garmin_client, unit, distance, expected
+):
+    _mock_pool_swim(mock_garmin_client, distance=distance)
+    mock_garmin_client.get_activity.return_value["summaryDTO"].update(
+        duration=1230.0, movingDuration=1025.0, averageSpeed=1.0,
+        unitOfPoolLength={"unitKey": unit},
+    )
+
+    result = await app_with_activity_management.call_tool(
+        "set_pool_swim_length_count",
+        {"activity_id": 25195865154, "active_lengths": 40},
+    )
+
+    assert json.loads(result[0][0].text)["pace"] == expected
+    mock_garmin_client.client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_pool_swim_length_count_reports_saved_pace(
+    app_with_activity_management, mock_garmin_client
+):
+    """A stored pace Garmin did not recalculate is shown, not treated as failure"""
+    _mock_pool_swim_write(
+        mock_garmin_client,
+        {"numberOfActiveLengths": 40, "distance": 1000.0, "averageSpeed": 1.0},
+    )
+
+    result = await app_with_activity_management.call_tool(
+        "set_pool_swim_length_count",
+        {"activity_id": 25195865154, "active_lengths": 40, "confirm": True},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["verified"] is True
+    assert data["saved"]["garmin_stored_pace"] == "1:40 /100m"
+    assert "pace" not in data  # this mock has no times or speed before the write
+
+
+@pytest.mark.asyncio
+async def test_set_pool_swim_length_count_infers_count_from_splits(
+    app_with_activity_management, mock_garmin_client
+):
+    _mock_pool_swim(mock_garmin_client)
+    del mock_garmin_client.get_activity.return_value["summaryDTO"]["numberOfActiveLengths"]
+
+    result = await app_with_activity_management.call_tool(
+        "set_pool_swim_length_count",
+        {"activity_id": 25195865154, "active_lengths": 40},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["current_active_lengths"] == 41
+    assert data["split_active_lengths"] == 41
+    assert data["target_distance_meters"] == 1000.0
+
+
+@pytest.mark.asyncio
+async def test_set_pool_swim_length_count_rejects_non_pool_activity(
+    app_with_activity_management, mock_garmin_client
+):
+    mock_garmin_client.get_activity.return_value = {
+        "activityId": 1,
+        "activityTypeDTO": {"typeKey": "open_water_swimming"},
+        "summaryDTO": {"distance": 1000.0},
+    }
+
+    result = await app_with_activity_management.call_tool(
+        "set_pool_swim_length_count",
+        {"activity_id": 1, "active_lengths": 40, "confirm": True},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "error"
+    assert data["write_committed"] is False
+    assert "not a pool swim" in data["message"]
+    mock_garmin_client.get_activity_splits.assert_not_called()
+    mock_garmin_client.client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_pool_swim_length_count_is_noop_at_requested_count(
+    app_with_activity_management, mock_garmin_client
+):
+    _mock_pool_swim(mock_garmin_client, lengths=40, distance=1000.0)
+
+    result = await app_with_activity_management.call_tool(
+        "set_pool_swim_length_count",
+        {"activity_id": 25195865154, "active_lengths": 40, "confirm": True},
+    )
+
+    data = json.loads(result[0][0].text)
+    assert data["success"] is True
+    assert data["changed"] is False
+    mock_garmin_client.client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "unit, pool_length, old_distance, target",
+    [
+        ("meter", 25.0, 1025.0, 1000.0),
+        ("yard", 25.0, 937.26, 914.4),
+        ("yard", 22.86, 937.26, 914.4),
+    ],
+)
+async def test_set_pool_swim_length_count_repairs_stale_distance(
+    app_with_activity_management, mock_garmin_client, unit, pool_length,
+    old_distance, target,
+):
+    """A matching count is not a no-op while the old distance is still saved"""
+    _mock_pool_swim_write(
+        mock_garmin_client, {"numberOfActiveLengths": 40, "distance": target}
+    )
+    _mock_pool_swim(mock_garmin_client, lengths=40, distance=old_distance)
+    before = mock_garmin_client.get_activity.return_value
+    before["summaryDTO"].update(
+        poolLength=pool_length, unitOfPoolLength={"unitKey": unit}
+    )
+    after = {
+        **before, "summaryDTO": {"numberOfActiveLengths": 40, "distance": target}
+    }
+    mock_garmin_client.get_activity.side_effect = [before, before, after]
+    args = {"activity_id": 25195865154, "active_lengths": 40}
+
+    result = await app_with_activity_management.call_tool(
+        "set_pool_swim_length_count", args
+    )
+    preview = json.loads(result[0][0].text)
+    assert preview["confirmation_required"] is True
+    assert preview["lengths_delta"] == 0
+    assert preview["current_distance_meters"] == old_distance
+    assert preview["target_distance_meters"] == target
+    mock_garmin_client.client.put.assert_not_called()
+
+    result = await app_with_activity_management.call_tool(
+        "set_pool_swim_length_count", {**args, "confirm": True}
+    )
+    assert json.loads(result[0][0].text)["verified"] is True
+    assert mock_garmin_client.client.put.call_args.kwargs["json"]["summaryDTO"] == {
+        "numberOfActiveLengths": 40, "distance": target,
+    }
 
 
 @pytest.mark.asyncio

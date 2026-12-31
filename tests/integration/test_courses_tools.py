@@ -1,9 +1,11 @@
 """
 Integration tests for the courses module MCP tools.
 
-Covers get_courses, get_course_details, download_course_gpx, upload_course, and delete_course
-using FastMCP integration with a mocked Garmin client. No real Garmin account or network access is used.
+Covers get_courses, get_course_details, download_course_gpx, upload_course,
+delete_course, and set_course_privacy using FastMCP integration with a mocked
+Garmin client. No real Garmin account or network access is used.
 """
+import base64
 import json
 import os
 import xml.etree.ElementTree as ET
@@ -543,17 +545,87 @@ async def test_upload_course_success(app_with_courses, mock_garmin_client, tmp_p
 
 
 @pytest.mark.asyncio
+async def test_upload_course_from_base64(app_with_courses, mock_garmin_client):
+    """gpx_base64 uploads the decoded GPX without touching the disk."""
+    gpx = b"<?xml version='1.0'?><gpx><trk><trkseg></trkseg></trk></gpx>"
+    mock_garmin_client.client.post.side_effect = [
+        {
+            "courseName": "Inline Loop",
+            "geoPoints": [
+                {"latitude": 40.0, "longitude": -105.0, "elevation": 1600.0},
+                {"latitude": 40.01, "longitude": -105.01, "elevation": 1610.0},
+            ],
+        },
+        {"courseId": 1001, "courseName": "Inline Loop", "activityTypePk": 1},
+    ]
+
+    result = await app_with_courses.call_tool(
+        "upload_course", {"gpx_base64": base64.b64encode(gpx).decode()}
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["status"] == "success"
+    assert data["course_id"] == 1001
+    import_call = mock_garmin_client.client.post.call_args_list[0]
+    file_name, body, content_type = import_call.kwargs["files"]["file"]
+    assert file_name == "course.gpx"
+    assert body.read() == gpx
+    assert content_type == "application/gpx+xml"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args,message",
+    [
+        ({}, "exactly one of gpx_path or gpx_base64"),
+        (
+            {"gpx_path": "/tmp/route.gpx", "gpx_base64": "PGdweD48L2dweD4="},
+            "exactly one of gpx_path or gpx_base64",
+        ),
+        ({"gpx_base64": "not base64!"}, "not valid base64"),
+        ({"gpx_base64": "aGVsbG8gd29ybGQ="}, "does not decode to a GPX"),
+    ],
+)
+async def test_upload_course_base64_rejected(
+    app_with_courses, mock_garmin_client, args, message
+):
+    """Bad or ambiguous inputs are refused before anything is sent to Garmin."""
+    result = await app_with_courses.call_tool("upload_course", args)
+
+    assert message in _result_text(result)
+    mock_garmin_client.client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_upload_course_base64_too_large(
+    app_with_courses, mock_garmin_client, monkeypatch
+):
+    """Inline GPX over the size cap is refused."""
+    monkeypatch.setattr(courses, "_MAX_GPX_BYTES", 16)
+    gpx = b"<gpx>" + b" " * 32 + b"</gpx>"
+
+    result = await app_with_courses.call_tool(
+        "upload_course", {"gpx_base64": base64.b64encode(gpx).decode()}
+    )
+
+    assert "GPX is over" in _result_text(result)
+    mock_garmin_client.client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "activity_type,type_id",
     [
         ("running", 1),
-        ("cycling", 2),
+        ("cycling", 10),
         ("hiking", 3),
-        ("walking", 9),
+        ("walking", 3),
         ("mountain_biking", 5),
         ("trail_running", 6),
+        ("obstacle_run", 154),
         ("road_biking", 10),
         ("gravel_cycling", 143),
+        ("other", 4),
     ],
 )
 async def test_upload_course_posts_garmin_activity_type_id(
@@ -638,6 +710,158 @@ async def test_delete_course_error_is_caught(app_with_courses, mock_garmin_clien
     )
 
     assert "Error deleting course" in _result_text(result)
+
+
+# --- set_course_privacy ---------------------------------------------------
+
+
+def _course_record(rule_pk):
+    return {
+        "courseId": 555,
+        "courseName": "River Loop",
+        "rulePK": rule_pk,
+        "distanceMeter": 10250.5,
+        "geoPoints": [{"latitude": 40.0, "longitude": -105.0}],
+        "coursePoints": [{"name": "Aid station"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_success_checks_put_body(
+    app_with_courses, mock_garmin_client
+):
+    """A confirmed change PUTs the full record back with only rulePK changed."""
+    mock_garmin_client.client.domain = "garmin.com"
+    mock_garmin_client.client.connectapi.side_effect = [
+        _course_record(2),
+        _course_record(1),
+    ]
+
+    result = await app_with_courses.call_tool(
+        "set_course_privacy",
+        {"course_id": 555, "visibility": "public", "confirm": True},
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["status"] == "success"
+    assert data["visibility_before"] == "private"
+    assert data["visibility"] == "public"
+    assert data["rule_pk"] == 1
+    assert data["waypoints_count"] == 1
+    mock_garmin_client.client.put.assert_called_once()
+    put_call = mock_garmin_client.client.put.call_args
+    assert put_call.args == ("connectapi", "/course-service/course/555")
+    assert put_call.kwargs["api"] is True
+    body = put_call.kwargs["json"]
+    assert body["rulePK"] == 1
+    # Track and course points survive the write-back untouched.
+    assert body["geoPoints"] == [{"latitude": 40.0, "longitude": -105.0}]
+    assert body["coursePoints"] == [{"name": "Aid station"}]
+    assert body["courseName"] == "River Loop"
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_public_needs_confirmation(
+    app_with_courses, mock_garmin_client
+):
+    """Going public without confirm=true previews and writes nothing."""
+    mock_garmin_client.client.connectapi.return_value = _course_record(2)
+
+    result = await app_with_courses.call_tool(
+        "set_course_privacy", {"course_id": 555, "visibility": "public"}
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["status"] == "needs_confirmation"
+    assert data["visibility_before"] == "private"
+    assert data["visibility_requested"] == "public"
+    mock_garmin_client.client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_already_requested_visibility(
+    app_with_courses, mock_garmin_client
+):
+    """Already private: success with no write."""
+    mock_garmin_client.client.connectapi.return_value = _course_record(2)
+
+    result = await app_with_courses.call_tool(
+        "set_course_privacy", {"course_id": 555, "visibility": "private"}
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["status"] == "success"
+    assert data["visibility"] == "private"
+    assert "already private" in data["message"]
+    mock_garmin_client.client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_unknown_visibility(
+    app_with_courses, mock_garmin_client
+):
+    """Unknown values (including untested "group") are rejected up front."""
+    for visibility in ("friends", "group"):
+        result = await app_with_courses.call_tool(
+            "set_course_privacy", {"course_id": 555, "visibility": visibility}
+        )
+        text = _result_text(result)
+        assert f"unknown visibility '{visibility}'" in text
+        assert "Supported: public, private." in text
+    mock_garmin_client.client.connectapi.assert_not_called()
+    mock_garmin_client.client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_course_not_found(
+    app_with_courses, mock_garmin_client
+):
+    """An empty record means the course does not exist."""
+    mock_garmin_client.client.connectapi.return_value = {}
+
+    result = await app_with_courses.call_tool(
+        "set_course_privacy", {"course_id": 999, "visibility": "private"}
+    )
+
+    assert "course 999 not found" in _result_text(result)
+    mock_garmin_client.client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_read_back_mismatch(
+    app_with_courses, mock_garmin_client
+):
+    """If the read-back rulePK did not change, report an error, not success."""
+    mock_garmin_client.client.connectapi.side_effect = [
+        _course_record(1),
+        _course_record(1),
+    ]
+
+    result = await app_with_courses.call_tool(
+        "set_course_privacy", {"course_id": 555, "visibility": "private"}
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["status"] == "error"
+    assert data["visibility_requested"] == "private"
+    assert data["rule_pk_before"] == 1
+    assert data["rule_pk_after"] == 1
+    mock_garmin_client.client.put.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_set_course_privacy_api_error_is_caught(
+    app_with_courses, mock_garmin_client
+):
+    """A client error is surfaced as a clean message, not a traceback."""
+    mock_garmin_client.client.connectapi.side_effect = Exception("boom")
+
+    result = await app_with_courses.call_tool(
+        "set_course_privacy", {"course_id": 555, "visibility": "private"}
+    )
+
+    assert "Error setting course privacy: boom" in _result_text(result)
+    mock_garmin_client.client.put.assert_not_called()
 
 
 # --- pure helpers ---------------------------------------------------------

@@ -5,6 +5,8 @@ Adds support for uploading GPX files as Garmin Connect Courses, listing courses,
 getting detailed course waypoints/metadata, downloading course GPX files, and deleting courses.
 """
 
+import base64
+import binascii
 import datetime
 from decimal import Decimal
 import io
@@ -41,6 +43,9 @@ def _first_present(data: Dict[str, Any], primary: str, fallback: str) -> Any:
 
 _EARTH_RADIUS_M = 6371000.0
 
+# Upper bound for an inline (base64) GPX upload.
+_MAX_GPX_BYTES = 10 * 1024 * 1024
+
 
 def _haversine(p1: Dict[str, float], p2: Dict[str, float]) -> float:
     lat1, lon1 = math.radians(p1["latitude"]), math.radians(p1["longitude"])
@@ -60,17 +65,34 @@ def _initial_bearing(p1: Dict[str, float], p2: Dict[str, float]) -> float:
     return (initial_bearing + 360) % 360
 
 
-# Garmin Connect activity typeIds (see get_activity_types).
+# Garmin Connect activity typeIds (see get_activity_types) for the course
+# types the Course Creator offers.  Courses have no walking or generic cycling
+# type: the apps show those as "Other", so walking is saved as hiking and
+# cycling as road_biking, the Creator's choices for them.
 _ACTIVITY_TYPE_IDS = {
     "running": 1,
-    "cycling": 2,
+    "cycling": 10,  # road_biking
     "hiking": 3,
-    "walking": 9,
+    "walking": 3,  # hiking
     "trail_running": 6,
+    "obstacle_run": 154,
     "mountain_biking": 5,
     "road_biking": 10,
     "gravel_cycling": 143,
+    "other": 4,
 }
+
+
+# Garmin Connect course visibility values (course-service `rulePK`) that
+# set_course_privacy may write. rulePK 4 ("group") is deliberately not
+# settable: a course's userGroupPk may be null, and what Garmin does with
+# group visibility in that case is untested. It stays in the names map so a
+# course that is already group-visible is reported accurately.
+_COURSE_PRIVACY_RULES = {
+    "public": 1,
+    "private": 2,
+}
+_COURSE_PRIVACY_NAMES = {1: "public", 2: "private", 4: "group"}
 
 
 def _build_course_payload(
@@ -371,32 +393,54 @@ def register_tools(app):
 
     @app.tool()
     async def upload_course(
-        gpx_path: str,
+        gpx_path: Optional[str] = None,
         course_name: Optional[str] = None,
         activity_type: str = "running",
         description: Optional[str] = None,
+        gpx_base64: Optional[str] = None,
     ) -> str:
         """Upload a GPX file as a Garmin Connect Course.
 
         The course can then be loaded onto the watch (sync or "Send to Device")
         and used as a navigation course or to build a PacePro strategy.
 
+        Pass exactly one of gpx_path or gpx_base64.
+
         Args:
             gpx_path: Absolute path to the .gpx file on disk.
             course_name: Override the course name. Defaults to the name parsed
                 from the GPX file. Max 128 characters; Garmin rejects longer.
-            activity_type: One of running, cycling, hiking, walking, trail_running,
-                mountain_biking, road_biking, gravel_cycling. Defaults to running.
+            activity_type: One of running, trail_running, obstacle_run, hiking,
+                road_biking, gravel_cycling, mountain_biking or other, the
+                Course Creator's types. walking is saved as hiking and cycling
+                as road_biking, since courses have neither. Defaults to running.
             description: Optional description shown on the course detail page.
                 Max 512 characters; Garmin rejects longer.
+            gpx_base64: The GPX file's contents, base64-encoded, for clients
+                that cannot place a file on the server's disk.
         """
         try:
-            _p = pathlib.Path(gpx_path)
-            if _p.suffix.lower() != ".gpx":
-                return f"Error: only .gpx files are allowed, got: {_p.suffix or '(no extension)'}"
-            gpx_path = str(_p.resolve())
-            if not os.path.isfile(gpx_path):
-                return f"Error: GPX file not found: {gpx_path}"
+            if (gpx_path is None) == (gpx_base64 is None):
+                return "Error: pass exactly one of gpx_path or gpx_base64."
+
+            if gpx_base64 is not None:
+                try:
+                    gpx_bytes = base64.b64decode(gpx_base64, validate=True)
+                except (binascii.Error, ValueError):
+                    return "Error: gpx_base64 is not valid base64."
+                if len(gpx_bytes) > _MAX_GPX_BYTES:
+                    return f"Error: GPX is over {_MAX_GPX_BYTES // (1024 * 1024)} MB."
+                if b"<gpx" not in gpx_bytes[:4096]:
+                    return "Error: gpx_base64 does not decode to a GPX document."
+                file_name = "course.gpx"
+            else:
+                _p = pathlib.Path(gpx_path)
+                if _p.suffix.lower() != ".gpx":
+                    return f"Error: only .gpx files are allowed, got: {_p.suffix or '(no extension)'}"
+                gpx_path = str(_p.resolve())
+                if not os.path.isfile(gpx_path):
+                    return f"Error: GPX file not found: {gpx_path}"
+                file_name = os.path.basename(gpx_path)
 
             activity_type_id = _ACTIVITY_TYPE_IDS.get(activity_type.lower())
             if activity_type_id is None:
@@ -405,8 +449,9 @@ def register_tools(app):
                     f"Supported: {', '.join(sorted(_ACTIVITY_TYPE_IDS))}."
                 )
 
-            with open(gpx_path, "rb") as f:
-                gpx_bytes = f.read()
+            if gpx_path is not None:
+                with open(gpx_path, "rb") as f:
+                    gpx_bytes = f.read()
 
             # Step 1: parse the GPX server-side
             parsed = garmin_client.client.post(
@@ -414,7 +459,7 @@ def register_tools(app):
                 "/course-service/course/import",
                 files={
                     "file": (
-                        os.path.basename(gpx_path),
+                        file_name,
                         io.BytesIO(gpx_bytes),
                         "application/gpx+xml",
                     )
@@ -425,7 +470,7 @@ def register_tools(app):
             effective_name = (
                 course_name
                 or parsed.get("courseName")
-                or os.path.splitext(os.path.basename(gpx_path))[0]
+                or os.path.splitext(file_name)[0]
             )
 
             # Step 2: build the create payload and save
@@ -502,5 +547,111 @@ def register_tools(app):
             )
         except Exception as e:
             return f"Error deleting course: {str(e)}"
+
+    @app.tool()
+    async def set_course_privacy(
+        course_id: int, visibility: str, confirm: bool = False
+    ) -> str:
+        """Set a Garmin Connect course's visibility (public or private).
+
+        Garmin stores course visibility as `rulePK` on the course record
+        (1 = public, 2 = private). This reads the full course, changes only
+        that field, and writes it back, so the track and any course points
+        (e.g. aid stations) are preserved.
+
+        Making a course public can reveal where someone lives, so changing
+        to "public" requires confirm=true: call once with confirm=false
+        (the default) to preview, then again with confirm=true to apply.
+        Changing to "private" needs no confirmation.
+
+        Args:
+            course_id: ID of the course (from get_courses).
+            visibility: "public" or "private".
+            confirm: Must be true to make the course public. Default false
+                returns a preview for "public".
+        """
+        try:
+            rule_pk = _COURSE_PRIVACY_RULES.get(visibility.strip().lower())
+            if rule_pk is None:
+                return (
+                    f"Error: unknown visibility '{visibility}'. "
+                    "Supported: public, private."
+                )
+
+            data = garmin_client.client.connectapi(f"/course-service/course/{course_id}")
+            if not isinstance(data, dict) or not data.get("courseId"):
+                return f"Error: course {course_id} not found."
+
+            before_pk = data.get("rulePK")
+            before = _COURSE_PRIVACY_NAMES.get(before_pk, str(before_pk))
+            if before_pk == rule_pk:
+                return json.dumps(
+                    {
+                        "status": "success",
+                        "course_id": course_id,
+                        "name": data.get("courseName"),
+                        "visibility": before,
+                        "rule_pk": before_pk,
+                        "message": f"Course {course_id} is already {before}; nothing changed.",
+                    },
+                    indent=2,
+                )
+
+            if rule_pk == _COURSE_PRIVACY_RULES["public"] and not confirm:
+                return json.dumps(
+                    {
+                        "status": "needs_confirmation",
+                        "course_id": course_id,
+                        "name": data.get("courseName"),
+                        "visibility_before": before,
+                        "visibility_requested": "public",
+                        "message": (
+                            "Making this course public lets anyone see its "
+                            "track, which can reveal where someone lives. "
+                            "Call again with confirm=true to proceed."
+                        ),
+                    },
+                    indent=2,
+                )
+
+            data["rulePK"] = rule_pk
+            garmin_client.client.put(
+                "connectapi",
+                f"/course-service/course/{course_id}",
+                json=data,
+                api=True,
+            )
+
+            verify = garmin_client.client.connectapi(f"/course-service/course/{course_id}")
+            after_pk = verify.get("rulePK") if isinstance(verify, dict) else None
+            if after_pk != rule_pk:
+                return json.dumps(
+                    {
+                        "status": "error",
+                        "course_id": course_id,
+                        "name": data.get("courseName"),
+                        "visibility_requested": visibility.strip().lower(),
+                        "rule_pk_before": before_pk,
+                        "rule_pk_after": after_pk,
+                        "message": "PUT did not change rulePK; visibility may not have been applied.",
+                    },
+                    indent=2,
+                )
+            return json.dumps(
+                {
+                    "status": "success",
+                    "course_id": course_id,
+                    "name": verify.get("courseName"),
+                    "visibility_before": before,
+                    "visibility": _COURSE_PRIVACY_NAMES.get(after_pk, str(after_pk)),
+                    "rule_pk": after_pk,
+                    "distance_m": verify.get("distanceMeter"),
+                    "waypoints_count": len(verify.get("coursePoints") or []),
+                    "url": f"https://connect.{garmin_client.client.domain}/modern/course/{course_id}",
+                },
+                indent=2,
+            )
+        except Exception as e:
+            return f"Error setting course privacy: {str(e)}"
 
     return app

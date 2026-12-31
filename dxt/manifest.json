@@ -80,6 +80,10 @@
       "description": "Add hydration data"
     },
     {
+      "name": "add_jet_lag_trip",
+      "description": "Add a trip to Garmin's Jet Lag Adviser."
+    },
+    {
       "name": "add_weigh_in",
       "description": "Add a new weight measurement"
     },
@@ -88,8 +92,20 @@
       "description": "Add a new weight measurement with specific timestamps"
     },
     {
+      "name": "copy_workout",
+      "description": "Copy a workout in the library under a new name"
+    },
+    {
       "name": "count_activities",
       "description": "Get total count of activities in the user's Garmin account"
+    },
+    {
+      "name": "create_calendar_event",
+      "description": "Add a race or other event to the Garmin Connect calendar"
+    },
+    {
+      "name": "create_calendar_note",
+      "description": "Add a note to a day on the Garmin Connect calendar"
     },
     {
       "name": "create_custom_food",
@@ -128,6 +144,18 @@
       "description": "Permanently delete an activity from Garmin Connect."
     },
     {
+      "name": "delete_blood_pressure",
+      "description": "Permanently delete one blood pressure reading."
+    },
+    {
+      "name": "delete_calendar_event",
+      "description": "Delete a race or other event from the Garmin Connect calendar"
+    },
+    {
+      "name": "delete_calendar_note",
+      "description": "Delete a note from the Garmin Connect calendar"
+    },
+    {
       "name": "delete_course",
       "description": "Delete a course from Garmin Connect."
     },
@@ -138,6 +166,14 @@
     {
       "name": "delete_food_log",
       "description": "Delete a food log entry"
+    },
+    {
+      "name": "delete_jet_lag_trip",
+      "description": "Delete a trip from Garmin's Jet Lag Adviser."
+    },
+    {
+      "name": "delete_training_plan",
+      "description": "Remove a scheduled training plan and its workouts from the calendar"
     },
     {
       "name": "delete_weigh_ins",
@@ -272,6 +308,10 @@
       "description": "Get races and events on the Garmin Connect calendar between two dates"
     },
     {
+      "name": "get_calendar_notes",
+      "description": "Get the notes on the Garmin Connect calendar between two dates"
+    },
+    {
       "name": "get_course_details",
       "description": "Get full details of a Garmin Connect course by ID."
     },
@@ -394,6 +434,14 @@
     {
       "name": "get_inprogress_virtual_challenges",
       "description": "Get in-progress virtual challenges/expeditions"
+    },
+    {
+      "name": "get_jet_lag_status",
+      "description": "Get jet lag severity and the day's light, sleep and activity guidance."
+    },
+    {
+      "name": "get_jet_lag_trips",
+      "description": "Get the trips and flights in Garmin's Jet Lag Adviser."
     },
     {
       "name": "get_lactate_threshold",
@@ -556,6 +604,10 @@
       "description": "Compatibility alias for get_garmin_coach_workouts"
     },
     {
+      "name": "get_training_plans",
+      "description": "Get the training plans the user has scheduled, with their dates"
+    },
+    {
       "name": "get_training_readiness",
       "description": "Get training readiness data with curated metrics"
     },
@@ -636,6 +688,10 @@
       "description": "Move a scheduled workout to another date on the Garmin Connect calendar"
     },
     {
+      "name": "schedule_training_plan",
+      "description": "Put a ready-made training plan on the calendar"
+    },
+    {
       "name": "schedule_week",
       "description": "Schedule a list of workouts for the week in a single call."
     },
@@ -650,6 +706,10 @@
     {
       "name": "search_foods",
       "description": "Search Garmin's general food catalog (FatSecret + Garmin custom foods)"
+    },
+    {
+      "name": "search_training_plans",
+      "description": "Find Garmin's ready-made running plans for schedule_training_plan"
     },
     {
       "name": "set_activity_description",
@@ -680,6 +740,10 @@
       "description": "Set blood pressure values"
     },
     {
+      "name": "set_course_privacy",
+      "description": "Set a Garmin Connect course's visibility (public or private)."
+    },
+    {
       "name": "set_fit_download_dir",
       "description": "Set and persist the default directory for downloaded activity files."
     },
@@ -696,6 +760,10 @@
       "description": "Set the perceived effort (RPE) for an activity."
     },
     {
+      "name": "set_pool_swim_length_count",
+      "description": "Set the active length count and derived distance of a pool swim."
+    },
+    {
       "name": "set_power_zones",
       "description": "Set the FTP and/or power-zone floors for one sport."
     },
@@ -708,8 +776,24 @@
       "description": "Remove multiple scheduled workouts from the Garmin Connect calendar"
     },
     {
+      "name": "update_calendar_event",
+      "description": "Change a race or other event on the Garmin Connect calendar"
+    },
+    {
+      "name": "update_calendar_note",
+      "description": "Change or move a note on the Garmin Connect calendar"
+    },
+    {
       "name": "update_custom_food",
       "description": "Update an existing custom food in the user's Garmin nutrition library"
+    },
+    {
+      "name": "update_jet_lag_trip",
+      "description": "Replace the flights of a trip in Garmin's Jet Lag Adviser."
+    },
+    {
+      "name": "update_workout",
+      "description": "Replace a workout in the library, keeping its ID and calendar dates"
     },
     {
       "name": "upload_course",
