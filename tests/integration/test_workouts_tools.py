@@ -3774,3 +3774,70 @@ async def test_delete_training_plan(app_with_workouts, mock_garmin_client):
 
     await _text(app_with_workouts, "delete_training_plan", {"plan_id": 48, "confirm": True})
     mock_garmin_client.delete_training_plan.assert_called_once_with(48)
+
+
+# Review on #572: unknown properties warn, null keys are filled, warnings are never dropped.
+
+def _hr_zone_end_step(**end_condition_extra):
+    return {
+        "type": "ExecutableStepDTO",
+        "stepOrder": 1,
+        "stepType": {"stepTypeId": 3, "stepTypeKey": "interval"},
+        "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time", **end_condition_extra},
+        "endConditionValue": 60.0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_upload_accepts_end_condition_zone_with_a_warning(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.upload_workout.return_value = {"workoutId": 1, "workoutName": "Z"}
+    workout = _running_workout_with_steps([_hr_zone_end_step(endConditionZone={"zoneNumber": 2})])
+    data = json.loads(await _text(app_with_workouts, "upload_workout", {"workout_data": workout}))
+    sent = mock_garmin_client.upload_workout.call_args.args[0]
+    assert sent["workoutSegments"][0]["workoutSteps"][0]["endCondition"]["endConditionZone"] == {"zoneNumber": 2}
+    assert any("endConditionZone" in w for w in data["warnings"])
+
+
+def test_null_keys_are_filled_and_unknown_ids_warn():
+    step = {
+        "type": "ExecutableStepDTO", "stepOrder": 1,
+        "stepType": {"stepTypeId": 3, "stepTypeKey": None},
+        "endCondition": {"conditionTypeId": 2, "conditionTypeKey": None},
+        "endConditionValue": 60.0,
+        "targetType": {"workoutTargetTypeId": 1, "workoutTargetTypeKey": None},
+    }
+    workout = _running_workout_with_steps([step])
+    warnings = []
+    _normalize_workout_steps(workout, warnings)
+    assert step["stepType"]["stepTypeKey"] == "interval"
+    assert step["endCondition"]["conditionTypeKey"] == "time"
+    assert step["targetType"]["workoutTargetTypeKey"] == "no.target"
+    assert warnings == []
+
+    odd = {"type": "ExecutableStepDTO", "stepOrder": 1, "stepType": {"stepTypeId": 99},
+           "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"}, "endConditionValue": 60.0,
+           "targetType": {"workoutTargetTypeId": 98}}
+    warnings = []
+    _normalize_workout_steps(_running_workout_with_steps([odd]), warnings)
+    assert any("stepTypeId 99" in w for w in warnings)
+    assert any("workoutTargetTypeId 98" in w for w in warnings)
+
+
+@pytest.mark.asyncio
+async def test_schedule_workouts_inline_data_keeps_warnings(app_with_workouts, mock_garmin_client):
+    response = Mock(status_code=200)
+    response.json.return_value = {}
+    mock_garmin_client.client.post.return_value = response
+    mock_garmin_client.upload_workout.return_value = {"workoutId": 5, "workoutName": "Z"}
+    workout = _running_workout_with_steps([_hr_zone_end_step(endConditionZone={"zoneNumber": 2})])
+    data = json.loads(await _text(app_with_workouts, "schedule_workouts",
+                                  {"schedules": [{"workout_data": workout, "calendar_date": "2027-01-04"}]}))
+    assert any("endConditionZone" in w for w in data["results"][0]["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_update_workout_keeps_warnings(app_with_workouts, mock_garmin_client):
+    workout = _running_workout_with_steps([_hr_zone_end_step(endConditionZone={"zoneNumber": 2})])
+    data = json.loads(await _text(app_with_workouts, "update_workout", {"workout_id": 7, "workout_data": workout}))
+    assert data["status"] == "success"
+    assert any("endConditionZone" in w for w in data["warnings"])

@@ -158,6 +158,7 @@ LOCAL_ONLY_TOOLS = frozenset({"set_fit_download_dir", "preview_cycling_workout"}
 READ_ONLY_TOOLS = frozenset(
     {
         "validate_workout_structure",
+        "get_workout_types",
         "count_activities",
         "preview_cycling_workout",
         "get_acclimation",

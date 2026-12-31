@@ -86,6 +86,8 @@ NOT_ADDRESSES = {
     ("add_weigh_in_with_timestamps", "date_timestamp"),
     ("add_weigh_in_with_timestamps", "gmt_timestamp"),
     ("add_weigh_in_with_timestamps", "unit_key"),
+    # free text written into the workout body
+    ("create_swim_workout", "description"),
     ("create_calendar_event", "location"),
     ("create_calendar_event", "name"),
     ("create_calendar_event", "note"),

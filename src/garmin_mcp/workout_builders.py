@@ -584,21 +584,59 @@ def register_tools(app):
 
     @app.tool()
     async def create_swim_workout(name: str, steps: List[Dict[str, Any]], pool_length_m: float = 25,
-                                  css_seconds_per_100m: Optional[float] = None) -> str:
+                                  css_seconds_per_100m: Optional[float] = None,
+                                  description: Optional[str] = None) -> str:
         """Create a pool workout using typed SwimmingWorkout validation.
 
         steps are ExecutableStepDTO / RepeatGroupDTO objects, as in
         workout://templates/swim-pool. Orders are assigned automatically.
-        CSS is an absolute seconds/100 m pace (120 = 2:00/100 m), applied
-        to distance steps as pace.zone speeds; it is not a device CSS offset.
+
+        Pace targets (all optional):
+        - css_seconds_per_100m: absolute CSS pace (120 = 2:00/100 m). It is the
+          default pace.zone target for distance steps with no target of their
+          own. It is not an offset from the watch's CSS setting.
+        - Per step, pace_seconds_per_100m: absolute pace, a number or a
+          [fast, slow] range, e.g. [110, 120].
+        - Per step, effort: perceived effort, a percentage or a name. Use it
+          for prescriptions like "4x100 @70%": the percentage is effort, not
+          a share of CSS. It becomes Garmin's swim instruction, shown on the
+          watch as text without pace alerts: 60 easy, 70 moderate, 80 hard,
+          85 very hard, 90+ all out (below 60: very easy, below 50: recovery).
+          Names: recovery, very_easy, easy, moderate, hard, very_hard,
+          all_out, fast, ascend, descend (Portuguese names work too). A step
+          with effort never gets the CSS default.
+        - Per step, css_percent: percent of CSS *speed*, a number or a range,
+          e.g. 95 or [95, 100]. 70 at CSS 120 s means 120/0.70 = 171 s/100 m,
+          much slower than "70% effort". Needs css_seconds_per_100m.
+        - Per step, css_offset_seconds: seconds per 100 m added to CSS, a
+          number or a range, e.g. 5 = CSS + 5 s. Needs css_seconds_per_100m.
+        - Per step, watch_css_offset_seconds: pace relative to the CSS set on
+          the watch (Garmin's swim.css.offset target), e.g. 5 = 5 s/100 m
+          slower, -3 = faster. Unlike css_offset_seconds it needs no
+          css_seconds_per_100m and follows the watch when its CSS changes.
+        - Per step, apply_css: false keeps a distance step without a pace target.
+        - A step's own targetType is never overwritten.
+
+        Per step, stroke, equipment and drill_type accept names instead of
+        full blocks: stroke free/back/breast/fly/drill/any/im/mixed, equipment
+        fins/kickboard/paddles/pull_buoy/snorkel, drill_type kick/pull/drill.
+        See workout://reference/structure.
+
+        description: optional workout notes shown in Garmin Connect.
         Creates immediately when called; no confirm argument is required.
+        Returns warnings for unmapped stroke/equipment IDs and lint findings.
         """
         try:
             from garmin_mcp.swimming import build_swim_json
-            payload = build_swim_json(name, steps, pool_length_m, css_seconds_per_100m)
+            warnings: list = []
+            payload = build_swim_json(name, steps, pool_length_m, css_seconds_per_100m,
+                                      description=description, warnings=warnings)
             result = garmin_client.upload_workout(payload)
-            return json.dumps({"status": "success", "workout_id": result.get("workoutId"),
-                               "name": result.get("workoutName")})
+            response = {"status": "success", "workout_id": result.get("workoutId"),
+                        "name": result.get("workoutName")}
+            if warnings:
+                response["warnings"] = warnings
+            return json.dumps(response)
         except Exception as e:
             return f"Error creating swim workout: {e}"
 
