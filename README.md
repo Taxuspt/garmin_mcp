@@ -25,7 +25,7 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server registers **187 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
+This MCP server registers **189 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
 
 - ✅ Activity Management (24 tools) - includes write tools for type, description, event type, perceived effort, feel, pool-swim length count, and exercise sets
 - ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools and a compact lifestyle log over a date range
@@ -41,7 +41,7 @@ This MCP server registers **187 tools** across 18 functional modules using [pyth
 - ✅ User Profile (6 tools)
 - ✅ High-Level Workout Builders (8 tools) - preview, create and schedule workouts without writing JSON
 - ✅ Courses (6 tools) - list / get details / upload GPX as course / download GPX / delete course / set course privacy (public/private)
-- ✅ Activity Analysis (4 tools) - FIT file parsing, resampled FIT streams, Power Duration Curve; requires power meter and/or Di2
+- ✅ Activity Analysis (6 tools) - FIT file parsing, resampled FIT streams, Power Duration Curve (requires power meter and/or Di2), pool swim lap analysis and a CSS estimate
 - ✅ Activity File Downloads (2 tools) - download activity files in FIT, GPX, TCX, or CSV format
 - ✅ Data Management (4 tools) - upload body composition, hydration, and blood pressure; delete a blood pressure reading
 - ✅ Calendar Events (8 tools) - read, create, update, and delete races, other events, and notes
@@ -190,7 +190,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 187 tools by default, which is a lot of context for an
+This server registers 189 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -211,9 +211,9 @@ stops the server at startup with the list of known profiles.
 |---|---:|---|
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 62 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends, jet lag |
-| `activities` | 44 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
+| `activities` | 46 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
 | `workouts` | 42 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
-| `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
+| `training` | 42 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |
 
 Every profile also includes the identity and unit tools (`get_full_name`, `get_heart_rate_zones`, `get_unit_system`, `get_user_profile`, `get_userprofile_settings`), so the
@@ -1375,3 +1375,15 @@ Pool fields were reported verified by the contributor in Garmin Connect. This
 port has mocked MCP and unit coverage; an attempted new live round-trip returned
 connector errors, so device receipt and the new wrapper's live round-trip are
 not claimed as verified.
+
+After swimming, `analyze_swim_activity` gives pace, strokes per length and SWOLF
+per lap and per workout step. A drill added at the end to make up lengths the
+watch missed counts toward distance but not pace; laps with a likely uncounted
+length are flagged.
+
+`estimate_css` estimates CSS from the best clean continuous freestyle laps of
+recent swims. With an effort of 300 m or more it fits the critical-speed model;
+otherwise it extrapolates the best 100-200 m effort with Riegel's fatigue law
+(exponent 1.05, range 1.03-1.08) and reports one estimate per session, so the
+trend can be followed without a CSS test. Both are training-data estimates, not
+a measured CSS.
