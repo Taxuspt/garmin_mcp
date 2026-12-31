@@ -45,6 +45,21 @@ def configure(_client: object) -> None:
     return None
 
 
+# Categories whose exercises all need one piece of equipment. A plain name that
+# only matches inside one of them ("front squat" -> SANDBAG/FRONT_SQUAT, "dip"
+# -> SUSPENSION/DIP) is not taken as a match unless the query names it.
+EQUIPMENT_CATEGORIES = {
+    "SANDBAG": {"sandbag"},
+    "SUSPENSION": {"suspension", "trx"},
+    "BANDED_EXERCISES": {"band", "banded", "elastic"},
+    "BATTLE_ROPE": {"battle", "rope"},
+    "SLED": {"sled"},
+    "SLEDGE_HAMMER": {"sledge", "hammer"},
+    "TIRE": {"tire", "tyre"},
+}
+NO_MATCH_SUGGESTION_SCORE = 0.3
+
+
 class CatalogError(ValueError):
     """A safe, client-presentable catalog validation/loading error."""
 
@@ -303,22 +318,41 @@ class ExerciseCatalog:
         if alias_pair and (alias_match := self._pairs.get(alias_pair)) in candidates:
             return self._exact_response(query, alias_match, 0.99)
 
+        ranked_cache: list = []
+
+        def ranked_all():
+            if not ranked_cache:
+                ranked_cache.extend(sorted(
+                    ((exercise, self._score(normalized_query, exercise)) for exercise in candidates),
+                    key=lambda item: (-item[1], item[0].category, item[0].display_name.casefold(),
+                                      item[0].exercise_name),
+                ))
+            return ranked_cache
+
+        def single(exercise):
+            words = EQUIPMENT_CATEGORIES.get(exercise.category)
+            if category is None and words and not words & set(normalized_query.split()):
+                others = [(e, sc) for e, sc in ranked_all() if e != exercise][: max(limit - 1, 1)]
+                response = self._ambiguous(query, [(exercise, 1.0), *others])
+                response["message"] = (f"The only exact match is {exercise.category}/{exercise.exercise_name}, "
+                                       f"which needs equipment the query does not mention; confirm it or choose "
+                                       "another exercise.")
+                return response
+            return self._exact_response(query, exercise, 1.0)
+
         key_matches = [e for e in candidates if normalize_text(e.exercise_name) == normalized_query]
         if len(key_matches) == 1:
-            return self._exact_response(query, key_matches[0], 1.0)
+            return single(key_matches[0])
         if len(key_matches) > 1:
             return self._ambiguous(query, [(e, 1.0) for e in key_matches[:limit]])
 
         name_matches = [e for e in candidates if normalize_text(e.display_name) == normalized_query]
         if len(name_matches) == 1:
-            return self._exact_response(query, name_matches[0], 1.0)
+            return single(name_matches[0])
         if len(name_matches) > 1:
             return self._ambiguous(query, [(e, 1.0) for e in name_matches[:limit]])
 
-        ranked = sorted(
-            ((exercise, self._score(normalized_query, exercise)) for exercise in candidates),
-            key=lambda item: (-item[1], item[0].category, item[0].display_name.casefold(), item[0].exercise_name),
-        )
+        ranked = ranked_all()
         top_score = ranked[0][1] if ranked else 0.0
         alternatives = ranked[:limit]
         margin = top_score - ranked[1][1] if len(ranked) > 1 else top_score
@@ -333,7 +367,10 @@ class ExerciseCatalog:
             return self._ambiguous(query, alternatives)
         return {
             "status": "no_match", "query": query, "confidence": top_score,
-            "message": "No confident Garmin exercise match was found.", "alternatives": [],
+            "message": "No confident Garmin exercise match was found; the closest exercises are listed. "
+                       "In create_strength_session, as_text: true sends the step as text only.",
+            "alternatives": [self._scored(e, score) for e, score in alternatives
+                             if score >= NO_MATCH_SUGGESTION_SCORE],
         }
 
     def _exact_response(self, query: str, exercise: GarminExercise, confidence: float) -> dict[str, Any]:

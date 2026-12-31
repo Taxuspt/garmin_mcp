@@ -930,24 +930,32 @@ def register_tools(app):
                     field for it, so it is appended to the step description.
                   description: text the watch shows for the step. Defaults to
                     the name plus reps/seconds.
+                  as_text: true sends the step with no catalog exercise (the
+                    watch shows the name or description), for an exercise the
+                    catalog does not have. It is not checked against the catalog.
             description: Workout notes.
             warmup_seconds / warmup_description: Optional timed warmup step.
             cooldown_seconds / cooldown_description: Optional timed cooldown step.
             resolve_exercises: Check every exercise against Garmin's exercise
                 catalog before upload (default true). A supplied category +
                 exercise_name pair must be a valid catalog pair; a name alone is
-                matched. When anything is ambiguous or invalid nothing is
-                uploaded and the candidates are returned. If the catalog cannot
-                be loaded the workout is uploaded as given, with a warning.
+                matched; a name that only matches an exercise needing equipment
+                it does not mention (front squat -> sandbag) counts as
+                ambiguous. When anything is ambiguous, unknown or invalid
+                nothing is uploaded and the closest candidates are returned.
+                On success, exercises lists what each step was resolved to. If
+                the catalog cannot be loaded the workout is uploaded as given,
+                with a warning.
         """
         try:
             catalog_warning = None
+            resolved_list = None
             if resolve_exercises:
                 from garmin_mcp.exercise_catalog import resolve_strength_exercises
 
                 located = [
                     (b, e, ex) for b, e, ex in iter_exercises(blocks)
-                    if isinstance(ex, dict)
+                    if isinstance(ex, dict) and ex.get("as_text") is not True
                 ]
                 queries = [
                     {k: ex[k] for k in ("name", "exercise_name", "category") if ex.get(k) is not None}
@@ -975,10 +983,15 @@ def register_tools(app):
                         "unresolved": unresolved,
                     }, indent=2, ensure_ascii=False)
                 else:
-                    for (_, _, ex), item in zip(located, resolution["items"]):
+                    resolved_list = []
+                    for (b, e, ex), item, query in zip(located, resolution["items"], queries):
                         found = item["resolved_exercise"]
                         ex["category"] = found["category"]
                         ex["exercise_name"] = found["exercise_name"]
+                        resolved_list.append({"path": f"blocks[{b}].exercises[{e}]", "input": query,
+                                              "category": found["category"],
+                                              "exercise_name": found["exercise_name"],
+                                              "status": item["status"]})
 
             workout_json = build_strength_session_json(
                 name=name,
@@ -998,8 +1011,10 @@ def register_tools(app):
                 "name": result.get("workoutName"),
                 "message": "Workout uploaded successfully",
                 "warning": catalog_warning,
+                "exercises": resolved_list,
             }
-            return json.dumps({k: v for k, v in curated.items() if v is not None}, indent=2)
+            return json.dumps({k: v for k, v in curated.items() if v is not None}, indent=2,
+                              ensure_ascii=False)
         except ValueError as e:
             return f"Invalid strength session: {e}"
         except Exception as e:

@@ -263,3 +263,35 @@ def test_two_calls_use_memory_cache(monkeypatch, tmp_path, source_texts, mocker)
     get = mocker.patch.object(module.requests, "get", side_effect=[Response(raw), Response(labels)])
     assert module.load_catalog() is module.load_catalog()
     assert get.call_count == 2
+
+
+def _ex(category, name, display):
+    return GarminExercise(category, name, display, None, (), ())
+
+
+def test_plain_name_needing_unmentioned_equipment_is_ambiguous():
+    # Review on #238: front squat must not silently become a sandbag front squat.
+    custom = ExerciseCatalog((
+        _ex("SANDBAG", "FRONT_SQUAT", "Front Squat"),
+        _ex("SQUAT", "BARBELL_FRONT_SQUAT", "Barbell Front Squat"),
+        _ex("SUSPENSION", "DIP", "Dip"),
+        _ex("TRICEPS_EXTENSION", "BODY_WEIGHT_DIP", "Body Weight Dip"),
+        _ex("SQUAT", "GOBLET_SQUAT", "Goblet Squat"),
+    ))
+    result = custom.match("front squat")
+    assert result["status"] == "ambiguous"
+    assert result["alternatives"][0]["category"] == "SANDBAG"
+    assert any(a["exercise_name"] == "BARBELL_FRONT_SQUAT" for a in result["alternatives"])
+    assert custom.match("dip")["status"] == "ambiguous"
+    assert custom.match("sandbag front squat")["status"] in {"exact", "matched"}
+    assert custom.match("front squat", category="SANDBAG")["status"] == "exact"
+    assert custom.match("goblet squat")["status"] == "exact"
+
+
+def test_no_match_lists_closest_candidates():
+    custom = ExerciseCatalog((_ex("HIP_RAISE", "BARBELL_HIP_THRUST_ON_FLOOR", "Barbell Hip Thrust on Floor"),
+                              _ex("HIP_RAISE", "HIP_RAISE", "Hip Raise"), _ex("CORE", "L_SIT", "L-Sit")))
+    result = custom.match("hip thrust")
+    assert result["status"] in {"no_match", "ambiguous"}
+    assert result["alternatives"]
+    assert result["alternatives"][0]["exercise_name"] == "BARBELL_HIP_THRUST_ON_FLOOR"

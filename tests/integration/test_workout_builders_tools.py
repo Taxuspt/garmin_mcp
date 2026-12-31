@@ -720,6 +720,32 @@ async def test_create_strength_session_resolves_and_uploads(
     assert (squat["category"], squat["exerciseName"]) == ("SQUAT", "GOBLET_SQUAT")
     assert squat["weightValue"] == 12.0
     assert group["workoutSteps"][1]["endConditionValue"] == 60.0
+    # Review on #238: the result says what each step was resolved to.
+    assert [(x["path"], x["category"], x["exercise_name"]) for x in data["exercises"]] == [
+        ("blocks[0].exercises[0]", "SQUAT", "GOBLET_SQUAT"), ("blocks[0].exercises[1]", "PLANK", "SIDE_PLANK")]
+
+
+@pytest.mark.asyncio
+async def test_create_strength_session_as_text_step_skips_the_catalog(
+    app_with_builders, mock_garmin_client, monkeypatch
+):
+    seen = []
+    def resolve(queries):
+        seen.append(queries)
+        return {"status": "ready", "items": [
+            {"index": 0, "status": "exact",
+             "resolved_exercise": {"category": "PLANK", "exercise_name": "SIDE_PLANK"}}]}
+    monkeypatch.setattr(exercise_catalog, "resolve_strength_exercises", resolve)
+    mock_garmin_client.upload_workout.return_value = {"workoutId": 78, "workoutName": "F"}
+    blocks = [{"exercises": [{"name": "bird dog", "reps": 10, "as_text": True},
+                             {"exercise_name": "SIDE_PLANK", "category": "PLANK", "seconds": 30}]}]
+    data = json.loads((await app_with_builders.call_tool(
+        "create_strength_session", {"name": "F", "blocks": blocks}))[0][0].text)
+    assert data["status"] == "success"
+    assert seen == [[{"exercise_name": "SIDE_PLANK", "category": "PLANK"}]]
+    text_step = mock_garmin_client.upload_workout.call_args.args[0]["workoutSegments"][0]["workoutSteps"][0]
+    assert text_step["description"] == "Bird dog: 10 reps"
+    assert "category" not in text_step and "exerciseName" not in text_step
 
 
 @pytest.mark.asyncio

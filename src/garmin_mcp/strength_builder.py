@@ -54,8 +54,11 @@ def _exercise_step(ex: Dict[str, Any], where: str) -> dict:
         raise ValueError(f"{where}: per_side must be true or false")
     factor = 2 if per_side else 1
 
-    identifier = _text(ex.get("exercise_name"), "exercise_name", where)
-    category = _text(ex.get("category"), "category", where)
+    as_text = ex.get("as_text", False)
+    if not isinstance(as_text, bool):
+        raise ValueError(f"{where}: as_text must be true or false")
+    identifier = None if as_text else _text(ex.get("exercise_name"), "exercise_name", where)
+    category = None if as_text else _text(ex.get("category"), "category", where)
     name = _text(ex.get("name"), "name", where)
     description = _text(ex.get("description"), "description", where)
     band = _text(ex.get("band"), "band", where)
