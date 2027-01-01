@@ -715,6 +715,8 @@ File-based secrets are useful in certain environments, such as inside a Docker c
 
 `add_body_composition` sends an explicit UTC offset, so the result does not depend on the host's time zone as long as `GARMIN_TZ` is set or the Garmin profile can be read. A local timestamp without an offset during a rollback is interpreted as the first occurrence in that zone; supply an explicit offset to select the intended occurrence.
 
+`create_manual_activity` reads its start time in `time_zone` if you pass it, otherwise in `GARMIN_TZ` or your Garmin profile's time zone; if none of these is available, it asks for one instead of guessing. `get_ecg_recordings`, `get_stats_range`, `get_energy_balance` and `get_recovery_time_remaining` determine today's date in `GARMIN_TZ`, or in the profile's zone when it is not set (or the server's zone if the profile can't be read).
+
 ### Transport
 
 By default the server communicates over **stdio**, which is what Claude Desktop, the MCP Inspector, and most local clients expect. To serve over **HTTP** instead (e.g. when running in a container or Kubernetes), set the transport via environment variables:

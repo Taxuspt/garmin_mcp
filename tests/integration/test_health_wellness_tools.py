@@ -78,8 +78,8 @@ async def test_get_stats_range_tool(app_with_health_wellness, mock_garmin_client
     "values" list keyed by calendarDate; a day with no device data (e.g. a
     future date) is simply absent from that list rather than null/zeroed.
     """
-    today = datetime.date.today().isoformat()
-    yesterday = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    yesterday = (datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=1)).isoformat()
     calories_resp = {
         "values": [
             {
@@ -126,10 +126,18 @@ async def test_get_stats_range_tool(app_with_health_wellness, mock_garmin_client
 # These zones are 26 hours apart, so they never share a calendar date and at
 # least one of them is on a different date than the host.
 @pytest.fixture(params=["Etc/GMT-14", "Etc/GMT+12"])
-def user_today(request, monkeypatch):
-    """Today's date for a user whose GARMIN_TZ differs from the host's zone."""
-    monkeypatch.setenv("GARMIN_TZ", request.param)
-    return datetime.datetime.now(ZoneInfo(request.param)).date()
+def user_zone(request):
+    return ZoneInfo(request.param)
+
+
+@pytest.fixture(params=["GARMIN_TZ", "profile"])
+def user_today(request, user_zone, monkeypatch, mock_garmin_client):
+    """Today's date for a user whose zone differs from the host's."""
+    if request.param == "GARMIN_TZ":
+        monkeypatch.setenv("GARMIN_TZ", str(user_zone))
+    else:
+        mock_garmin_client.now = lambda: datetime.datetime.now(user_zone)
+    return datetime.datetime.now(user_zone).date()
 
 
 @pytest.mark.asyncio
@@ -194,7 +202,7 @@ async def test_get_stats_range_with_invalid_garmin_tz_uses_the_host_date(
     app_with_health_wellness, mock_garmin_client, monkeypatch
 ):
     monkeypatch.setenv("GARMIN_TZ", "Not/AZone")
-    today = datetime.date.today().isoformat()
+    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     mock_garmin_client.connectapi.side_effect = [
         {"values": [{"calendarDate": today, "values": {"totalCalories": 900}}]},
         {"values": []},
@@ -373,9 +381,9 @@ async def test_get_energy_balance_excludes_partial_and_no_data_days(
     fixed-2024-date tests never touched (since "today" never equals a
     hardcoded past date).
     """
-    today = datetime.date.today().isoformat()
-    no_device_data_date = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
-    complete_date = (datetime.date.today() - datetime.timedelta(days=2)).isoformat()
+    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    no_device_data_date = (datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=1)).isoformat()
+    complete_date = (datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=2)).isoformat()
 
     mock_garmin_client.connectapi.side_effect = [
         _energy_balance_intake_resp([
@@ -411,7 +419,7 @@ async def test_get_energy_balance_excludes_partial_and_no_data_days(
 async def test_get_energy_balance_partial_intake_does_not_bias_derived_tdee(
     app_with_health_wellness, mock_garmin_client
 ):
-    today = datetime.date.today()
+    today = datetime.datetime.now(datetime.timezone.utc).date()
     start = today - datetime.timedelta(days=24)
     mock_garmin_client.connectapi.side_effect = [
         _energy_balance_intake_resp([
@@ -440,7 +448,7 @@ async def test_get_energy_balance_partial_intake_does_not_bias_derived_tdee(
 async def test_get_energy_balance_excludes_future_days_from_both_means(
     app_with_health_wellness, mock_garmin_client
 ):
-    today = datetime.date.today()
+    today = datetime.datetime.now(datetime.timezone.utc).date()
     start = today - datetime.timedelta(days=2)
     yesterday = today - datetime.timedelta(days=1)
     tomorrow = today + datetime.timedelta(days=1)
@@ -483,7 +491,7 @@ async def test_get_energy_balance_excludes_future_days_from_both_means(
 async def test_get_energy_balance_future_only_does_not_treat_planned_data_as_usable(
     app_with_health_wellness, mock_garmin_client
 ):
-    tomorrow = (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
+    tomorrow = (datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(days=1)).isoformat()
     mock_garmin_client.connectapi.side_effect = [
         _energy_balance_intake_resp([(tomorrow, 2000, 5)]),
         _energy_balance_calories_resp([(tomorrow, 2500)]),

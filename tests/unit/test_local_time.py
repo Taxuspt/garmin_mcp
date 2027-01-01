@@ -199,6 +199,24 @@ async def test_body_composition_never_writes_wrong_dst_occurrence(client, monkey
             time.tzset()
 
 
+def test_host_fallback_uses_the_offset_of_the_given_date(monkeypatch):
+    """Not today's offset, which is wrong on the other side of a DST change."""
+    monkeypatch.delenv("GARMIN_TZ", raising=False)
+    client = Mock()
+    # What garminconnect returns when it can't read the profile.
+    client.now.side_effect = lambda: datetime.datetime.now().astimezone()
+    with monkeypatch.context() as host:
+        host.setenv("TZ", "America/New_York")
+        time.tzset()
+        try:
+            for value, hours in (("2026-07-01T12:00", -4), ("2026-12-01T12:00", -5)):
+                dt = resolve_local_time(value, client)
+                assert dt.utcoffset() == datetime.timedelta(hours=hours)
+        finally:
+            host.undo()
+            time.tzset()
+
+
 def test_bad_date_is_rejected(monkeypatch):
     monkeypatch.delenv("GARMIN_TZ", raising=False)
     with pytest.raises(ValueError, match="YYYY-MM-DD"):

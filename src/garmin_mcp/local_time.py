@@ -39,6 +39,34 @@ def read_timezone() -> Optional[datetime.tzinfo]:
         return None
 
 
+def user_today(client, now: Optional[datetime.datetime] = None) -> datetime.date:
+    """The user's current date, or their date at ``now`` (an aware datetime).
+
+    Their zone is GARMIN_TZ if set and valid, otherwise the Garmin profile's
+    (the library falls back to the host's zone if it can't read the profile).
+    """
+    zone = read_timezone() or client.now().tzinfo
+    return (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(zone).date()
+
+
+def user_timezone_name(client) -> str:
+    """The IANA name of the user's zone, for endpoints that need a name.
+
+    There is no fallback to the host's zone: it often has no IANA name, and a
+    guess would silently record the wrong instant.
+    """
+    configured = user_timezone()
+    if configured is not None:
+        return str(configured)
+    name = client.get_user_timezone()
+    if isinstance(name, str) and name:
+        return name
+    raise ValueError(
+        "The time zone is unknown: GARMIN_TZ is not set and the Garmin profile's "
+        "time zone could not be read. Pass time_zone (e.g. 'America/Los_Angeles')"
+    )
+
+
 def resolve_local_time(value: Optional[str], client=None) -> datetime.datetime:
     """Parse a user date or timestamp into an aware datetime.
 
@@ -79,7 +107,12 @@ def resolve_local_time(value: Optional[str], client=None) -> datetime.datetime:
         ) from e
 
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=zone())
+        user_zone = zone()
+        if client is None or isinstance(user_zone, ZoneInfo):
+            return dt.replace(tzinfo=user_zone)
+        # The library's fallback is the host's offset right now, which can be
+        # an hour off on the other side of a DST change.
+        return dt.astimezone()
     if client is not None:
         user_zone = zone()
         # GARMIN_TZ and the profile give a ZoneInfo. Anything else is the

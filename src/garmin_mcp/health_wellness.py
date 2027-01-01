@@ -6,7 +6,7 @@ import datetime
 from typing import Any, Dict, List, Optional, Union
 
 from garmin_mcp.ids import numeric_id, validate_date
-from garmin_mcp.local_time import read_timezone
+from garmin_mcp.local_time import user_today
 from garmin_mcp.write_errors import WriteTracker
 
 # The garmin_client will be set by the main file
@@ -396,7 +396,7 @@ def _collect_recovery_time(
         now = datetime.datetime.now(datetime.timezone.utc)
     # The tool's default date is the user's local today. A current estimate from
     # recent activities cannot establish the recovery clock on another day.
-    is_today = date_str == now.astimezone(read_timezone()).date().isoformat()
+    is_today = date_str == user_today(client, now).isoformat()
     if is_today:
         curated = _recovery_from_recent_activities(client, now, source_errors)
         if curated:
@@ -755,7 +755,7 @@ def register_tools(app):
         enters an average as zero.
 
         The current date is determined by GARMIN_TZ if set, otherwise by the
-        server's local time zone.
+        Garmin profile's time zone.
 
         Maximum range: 28 days per call (Garmin's own limit for this endpoint).
 
@@ -780,6 +780,7 @@ def register_tools(app):
         try:
             calories_resp = garmin_client.connectapi(url, params={"statsType": "CALORIES"})
             steps_resp = garmin_client.connectapi(url, params={"statsType": "STEPS"})
+            today = user_today(garmin_client).isoformat()
         except Exception as e:
             return f"Error retrieving stats range: {str(e)}"
 
@@ -792,7 +793,6 @@ def register_tools(app):
             for entry in (steps_resp or {}).get("values") or []
         }
 
-        today = datetime.datetime.now(read_timezone()).date().isoformat()
         daily = []
         current = start
         while current <= end:
@@ -902,7 +902,7 @@ def register_tools(app):
           percentage are used (skips weight-only manual entries).
 
         The current date is determined by GARMIN_TZ if set, otherwise by the
-        server's local time zone.
+        Garmin profile's time zone.
 
         Needs at least 2 qualifying body-composition readings to derive a
         trend, and to pass the span/leverage gate above to derive a TDEE from
@@ -935,10 +935,10 @@ def register_tools(app):
             intake_by_date = _fetch_daily_intake(garmin_client, start, end)
             expenditure_by_date = _fetch_daily_calories(garmin_client, start, end)
             body_comp = garmin_client.get_body_composition(start_date, end_date)
+            today_date = user_today(garmin_client)
         except Exception as e:
             return f"Error retrieving energy balance data: {str(e)}"
 
-        today_date = datetime.datetime.now(read_timezone()).date()
         today = today_date.isoformat()
 
         logged_days = [
@@ -2085,20 +2085,21 @@ def register_tools(app):
         retains the same value explicitly. For today only, when snapshots are
         absent, the tool estimates remaining recovery by decaying recent activity
         assignments and reports the estimate's as_of time. Today uses GARMIN_TZ
-        if set, otherwise the server's local date. Request failures are reported
+        if set, otherwise the Garmin profile's time zone. Request failures are reported
         as errors, or source_errors when another source supplies usable data.
 
         Args:
             date: Date in YYYY-MM-DD format. Defaults to today.
         """
+        date = (date or "").strip()
         try:
-            today = datetime.datetime.now(read_timezone()).date()
-            date = (date or "").strip() or today.isoformat()
-            datetime.datetime.strptime(date, "%Y-%m-%d")
+            if date:
+                datetime.datetime.strptime(date, "%Y-%m-%d")
         except ValueError:
             return f"Invalid date {date!r}. Use YYYY-MM-DD."
 
         try:
+            date = date or user_today(garmin_client).isoformat()
             curated = _collect_recovery_time(garmin_client, date)
             return json.dumps(curated, indent=2)
         except Exception as e:
