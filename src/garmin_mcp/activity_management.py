@@ -7,6 +7,7 @@ import sys
 from typing import Any, Dict, List, Optional, Union
 
 from garmin_mcp.ids import numeric_id
+from garmin_mcp.local_time import user_timezone_name
 from garmin_mcp.write_errors import WriteTracker
 
 # FIT stores lap distance as uint32 centimetres. A device that writes a small
@@ -32,8 +33,47 @@ garmin_client = None
 
 def configure(client):
     """Configure the module with the Garmin client instance"""
-    global garmin_client
+    global garmin_client, _activity_types_cache
     garmin_client = client
+    _activity_types_cache = None
+
+
+# Garmin's activity search accepts only top-level activity types (parent "all",
+# typeId 17). A sub type such as strength_training (parent fitness_equipment)
+# is rejected with HTTP 400 "Activity type cannot be an activity sub type".
+_ALL_ACTIVITY_TYPES_ID = 17
+_activity_types_cache: Optional[list] = None
+
+
+def _resolve_activity_filter(client: Any, type_key: str) -> Optional[Dict[str, Any]]:
+    """Return the parent type to search with when ``type_key`` is a sub type.
+
+    None means the key can be sent as is: it is top level, unknown, or the type
+    list could not be read (Garmin then reports its own error).
+    """
+    global _activity_types_cache
+    types = _activity_types_cache
+    if types is None:
+        try:
+            types = client.get_activity_types()
+        except Exception:
+            return None
+        if not isinstance(types, list):
+            return None
+        _activity_types_cache = types
+    by_id = {t.get("typeId"): t for t in types if isinstance(t, dict)}
+    match = next(
+        (t for t in by_id.values() if t.get("typeKey") == type_key), None
+    )
+    if not match:
+        return None
+    parent_id = match.get("parentTypeId")
+    if parent_id in (None, _ALL_ACTIVITY_TYPES_ID):
+        return None
+    parent = by_id.get(parent_id)
+    if not parent or not parent.get("typeKey"):
+        return None
+    return {"parent_type_key": parent["typeKey"], "type_id": match.get("typeId")}
 
 
 def _activity_preview(client: Any, activity_id: int) -> Dict[str, Any]:
@@ -117,6 +157,163 @@ def _update_activity_summary(activity_id: int, fields: Dict[str, Any]) -> Any:
     sidesteps it.
     """
     return _put_activity_update(activity_id, {"summaryDTO": fields})
+
+
+def _positive_number(value: Any) -> Optional[float]:
+    """Return a finite positive float, otherwise None."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number <= 0 or number == float("inf") or number != number:
+        return None
+    return number
+
+
+# Slack for float storage and centimetre rounding, far below one pool length.
+_SWIM_DISTANCE_TOLERANCE_M = 0.05
+
+
+def _swim_pace(distance_m: Any, seconds: Any, unit_key: Any) -> Optional[str]:
+    """Format pace as m:ss per 100 m, or per 100 yd for a yard pool."""
+    distance_m = _positive_number(distance_m)
+    seconds = _positive_number(seconds)
+    if distance_m is None or seconds is None:
+        return None
+    yards = str(unit_key or "").lower().startswith("yard")
+    pace = round(seconds / distance_m * (91.44 if yards else 100))
+    return f"{pace // 60}:{pace % 60:02d} /100{'yd' if yards else 'm'}"
+
+
+def _pool_swim_paces(
+    summary: Dict[str, Any], old_distance: float, new_distance: float
+) -> Dict[str, str]:
+    """Average paces before and after a distance change; swim time is unchanged.
+
+    Total pace includes rest at the wall and moving pace does not. Garmin's
+    stored average speed is reported separately because this tool does not
+    write it, so it may or may not follow the new distance.
+    """
+    unit = (summary.get("unitOfPoolLength") or {}).get("unitKey")
+    total, moving = summary.get("duration"), summary.get("movingDuration")
+    paces = {
+        "current_total_pace": _swim_pace(old_distance, total, unit),
+        "new_total_pace": _swim_pace(new_distance, total, unit),
+        "current_moving_pace": _swim_pace(old_distance, moving, unit),
+        "new_moving_pace": _swim_pace(new_distance, moving, unit),
+        "garmin_stored_pace": _swim_pace(summary.get("averageSpeed"), 1, unit),
+    }
+    return {key: value for key, value in paces.items() if value is not None}
+
+
+def _saved_pool_swim_summary(activity_id: int) -> Dict[str, Any]:
+    """Read back the summary fields written by set_pool_swim_length_count."""
+    activity = garmin_client.get_activity(activity_id) or {}
+    summary = activity.get("summaryDTO")
+    if not summary:
+        raise ValueError(f"activity {activity_id} had no summary on read-back")
+    saved = {
+        "active_lengths": summary.get("numberOfActiveLengths"),
+        "distance_meters": summary.get("distance"),
+    }
+    unit = (summary.get("unitOfPoolLength") or {}).get("unitKey")
+    pace = _swim_pace(summary.get("averageSpeed"), 1, unit)
+    if pace is not None:
+        saved["garmin_stored_pace"] = pace
+    return saved
+
+
+def _effective_pool_length(
+    summary: Dict[str, Any], distance: float, lengths: int
+) -> float:
+    """Return the pool length in metres, not trusting a mismatched distance.
+
+    Distance / count is the most precise source while the two agree. If they
+    are off by half a length or more (for example Garmin saved a new count but
+    kept the old distance), use the pool length stored on the activity.
+    """
+    derived = distance / lengths
+    stored = _positive_number(summary.get("poolLength"))
+    if stored is None:
+        return derived
+    # Accept metres, centimetres, or yards for a yard pool.
+    candidates = [stored, stored / 100]
+    unit = (summary.get("unitOfPoolLength") or {}).get("unitKey")
+    if str(unit or "").lower().startswith("yard"):
+        candidates.append(stored * 0.9144)
+    nominal = min(candidates, key=lambda value: abs(value - derived))
+    if abs(distance - nominal * lengths) < nominal / 2:
+        return derived
+    return nominal
+
+
+def _pool_swim_state(activity_id: int) -> tuple[Dict[str, Any], Dict[str, Any]]:
+    """Return a pool swim's current length state and its raw summaryDTO."""
+    activity = garmin_client.get_activity(activity_id) or {}
+    summary = activity.get("summaryDTO") or {}
+    activity_type = (activity.get("activityTypeDTO") or {}).get("typeKey")
+    if activity_type not in {"lap_swimming", "pool_swimming"}:
+        raise ValueError(
+            f"activity {activity_id} is {activity_type or 'an unknown type'}, not a pool swim"
+        )
+
+    splits = garmin_client.get_activity_splits(activity_id) or {}
+    laps = splits.get("lapDTOs") or []
+    split_lengths = sum(
+        int(lap.get("numberOfActiveLengths") or 0)
+        for lap in laps
+        if isinstance(lap, dict)
+    )
+    nested_lengths = sum(
+        len(lap.get("lengthDTOs") or [])
+        for lap in laps
+        if isinstance(lap, dict)
+    )
+
+    summary_lengths = summary.get("numberOfActiveLengths")
+    try:
+        summary_lengths = int(summary_lengths) if summary_lengths is not None else 0
+    except (TypeError, ValueError):
+        summary_lengths = 0
+    current_lengths = summary_lengths or split_lengths or nested_lengths
+    if current_lengths <= 0:
+        raise ValueError(f"activity {activity_id} has no active pool lengths")
+
+    distance = _positive_number(summary.get("distance"))
+    if distance is None:
+        lap_distances = [
+            sanitize_lap_distance(lap.get("distance"))
+            for lap in laps
+            if isinstance(lap, dict)
+        ]
+        valid_distances = [
+            value for value in (_positive_number(v) for v in lap_distances)
+            if value is not None
+        ]
+        distance = sum(valid_distances) or None
+    if distance is None:
+        raise ValueError(f"activity {activity_id} has no usable swim distance")
+
+    pool_length_meters = _effective_pool_length(summary, distance, current_lengths)
+    if not 1 <= pool_length_meters <= 150:
+        raise ValueError(
+            f"activity {activity_id} implies an invalid pool length of "
+            f"{pool_length_meters:.3f} m"
+        )
+
+    return {
+        "activity_id": activity_id,
+        "name": activity.get("activityName"),
+        "type": activity_type,
+        "current_active_lengths": current_lengths,
+        "summary_active_lengths": summary_lengths or None,
+        "split_active_lengths": split_lengths or None,
+        "nested_length_records": nested_lengths or None,
+        "current_distance_meters": distance,
+        "effective_pool_length_meters": pool_length_meters,
+        "pool_length": summary.get("poolLength"),
+        "pool_length_unit": (summary.get("unitOfPoolLength") or {}).get("unitKey"),
+    }, summary
 
 
 def _build_exercise_sets(sets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -210,7 +407,12 @@ def register_tools(app):
         Args:
             start_date: Start date in YYYY-MM-DD format
             end_date: End date in YYYY-MM-DD format
-            activity_type: Optional activity type filter (e.g., cycling, running, swimming)
+            activity_type: Optional activity type filter (e.g., cycling, running,
+                swimming, strength_training). Garmin's search only accepts top-level
+                types; for a sub type such as strength_training or lap_swimming the
+                tool searches its parent type and keeps only matching activities,
+                so a page can hold fewer than page_size results (or none) while
+                has_more is still true.
             page: Zero-based page number (default 0)
             page_size: Number of activities per page, max 200 (default 100)
         """
@@ -230,35 +432,50 @@ def register_tools(app):
                 "start": str(start),
                 "limit": str(page_size),
             }
+            sub_type = None
             if activity_type:
-                params["activityType"] = activity_type
+                sub_type = _resolve_activity_filter(garmin_client, activity_type)
+                params["activityType"] = (
+                    sub_type["parent_type_key"] if sub_type else activity_type
+                )
+                if sub_type:
+                    # The library's get_activities sends the sub type this way;
+                    # the local filter below stays in case Garmin ignores it.
+                    params["activitySubType"] = activity_type
 
             activities = garmin_client.connectapi(
                 garmin_client.garmin_connect_activities,
                 params=params,
             )
+            raw_count = len(activities or [])
+            if sub_type and activities:
+                activities = [
+                    a for a in activities
+                    if (a.get("activityType") or {}).get("typeKey") == activity_type
+                ]
 
-            if not activities:
-                return json.dumps({
-                    "count": 0,
-                    "page": page,
-                    "page_size": page_size,
-                    "has_more": False,
-                    "date_range": {"start": start_date, "end": end_date},
-                    "activities": [],
-                }, indent=2)
-
-            has_more = len(activities) == page_size
+            # has_more follows the raw page from Garmin: a sub-type filter can
+            # empty a page that is not the last one.
+            has_more = raw_count == page_size
             curated: Dict[str, Any] = {
-                "count": len(activities),
+                "count": len(activities or []),
                 "page": page,
                 "page_size": page_size,
                 "has_more": has_more,
                 "date_range": {"start": start_date, "end": end_date},
                 "activities": [],
             }
+            if sub_type:
+                curated["type_filter"] = {
+                    "requested": activity_type,
+                    "searched_parent_type": sub_type["parent_type_key"],
+                    "note": "Garmin only accepts top-level types as activityType; the sub type is "
+                            "sent as activitySubType and also filtered here.",
+                }
             if has_more:
                 curated["next_page"] = page + 1
+            if not activities:
+                return json.dumps(curated, indent=2)
 
             for a in activities:
                 activity = {
@@ -375,6 +592,11 @@ def register_tools(app):
                 "distance_meters": summary.get('distance'),
                 "avg_speed_mps": summary.get('averageSpeed'),
                 "max_speed_mps": summary.get('maxSpeed'),
+
+                # Pool swimming
+                "pool_length": summary.get('poolLength'),
+                "pool_length_unit": (summary.get('unitOfPoolLength') or {}).get('unitKey'),
+                "active_length_count": summary.get('numberOfActiveLengths'),
 
                 # Heart rate
                 "avg_hr_bpm": summary.get('averageHR'),
@@ -662,6 +884,171 @@ def register_tools(app):
             )
         except Exception as e:
             return f"Error updating activity feel: {str(e)}"
+
+    @app.tool()
+    async def set_pool_swim_length_count(
+        activity_id: Union[int, str],
+        active_lengths: int,
+        confirm: bool = False,
+    ) -> str:
+        """Set the active length count and derived distance of a pool swim.
+
+        Garmin Connect calculates pool-swim distance as pool length multiplied
+        by the number of active lengths. This tool preserves the activity's
+        effective pool length and sets the summary's numberOfActiveLengths and
+        distance together. One use case is fixing a watch-detected extra length:
+        setting a 1,025 m swim in a 25 m pool from 41 to 40 lengths produces
+        1,000 m.
+
+        The first call should omit confirm (or pass false) to preview the exact
+        change, including the current and new average pace. Show the user the
+        count, distance and pace, and pass confirm=true only after they agree.
+        Total pace includes rest and moving pace does not; garmin_stored_pace
+        comes from Garmin's own average speed, which this tool does not write.
+        This edits
+        Garmin Connect's stored activity summary; it does not rewrite the
+        original FIT file or delete an individual FIT length record.
+
+        After writing, the activity is read back. The result says success=true
+        and verified=true only when Garmin returns the requested count and
+        distance. Otherwise it says success=false and verified=false with
+        write_committed=true, plus the saved values or the read-back error.
+        In that case check the activity before calling this tool again.
+
+        Args:
+            activity_id: ID of the pool-swimming activity to update
+            active_lengths: Total number of active pool lengths to set
+            confirm: Must be true to apply the change; false returns a preview
+        """
+        tracker = WriteTracker(
+            "set_pool_swim_length_count",
+            "Error updating pool swim length count",
+            check_with="get_activity",
+        )
+        try:
+            activity_id = numeric_id(activity_id, "activity_id")
+            active_lengths = int(active_lengths)
+            if active_lengths <= 0:
+                return "active_lengths must be a positive whole number"
+
+            state, summary = _pool_swim_state(activity_id)
+            old_lengths = state["current_active_lengths"]
+            pool_length_meters = state["effective_pool_length_meters"]
+            target_distance = round(pool_length_meters * active_lengths, 3)
+            preview = {
+                **{k: v for k, v in state.items() if v is not None},
+                "requested_active_lengths": active_lengths,
+                "target_distance_meters": target_distance,
+                "lengths_delta": active_lengths - old_lengths,
+            }
+            paces = _pool_swim_paces(
+                summary, state["current_distance_meters"], target_distance
+            )
+            if paces:
+                preview["pace"] = paces
+
+            distance_matches = (
+                abs(state["current_distance_meters"] - target_distance)
+                <= _SWIM_DISTANCE_TOLERANCE_M
+            )
+            if active_lengths == old_lengths and distance_matches:
+                return json.dumps(
+                    {
+                        "success": True,
+                        "changed": False,
+                        **preview,
+                        "message": (
+                            "Pool swim already has the requested length count "
+                            "and matching distance"
+                        ),
+                    },
+                    indent=2,
+                )
+
+            if not confirm:
+                return json.dumps(
+                    {
+                        "confirmation_required": True,
+                        **preview,
+                        "message": (
+                            "Review the proposed length count, distance and pace, then call "
+                            "again with confirm=true to apply it"
+                        ),
+                    },
+                    indent=2,
+                )
+
+            tracker.sending()
+            _update_activity_summary(
+                activity_id,
+                {
+                    "numberOfActiveLengths": active_lengths,
+                    "distance": target_distance,
+                },
+            )
+            tracker.committed()
+
+            unverified = {
+                "success": False,
+                "write_committed": True,
+                "verified": False,
+                **preview,
+            }
+            try:
+                saved = _saved_pool_swim_summary(activity_id)
+            except Exception as e:
+                return json.dumps(
+                    {
+                        **unverified,
+                        "message": (
+                            "The write was sent and Garmin accepted it, but it is "
+                            "not confirmed: the activity could not be read back. Check the activity with get_activity "
+                            "before another update."
+                        ),
+                        "confirmation_error": str(e),
+                    },
+                    indent=2,
+                )
+
+            saved_lengths = _positive_number(saved["active_lengths"])
+            saved_distance = _positive_number(saved["distance_meters"])
+            if (
+                saved_lengths != active_lengths
+                or saved_distance is None
+                or abs(saved_distance - target_distance) > _SWIM_DISTANCE_TOLERANCE_M
+            ):
+                return json.dumps(
+                    {
+                        **unverified,
+                        "message": (
+                            "The write was sent and Garmin accepted it, but it is "
+                            "not confirmed: the saved count or distance differs "
+                            "from the requested one. Check the "
+                            "activity with get_activity before another update."
+                        ),
+                        "saved": saved,
+                    },
+                    indent=2,
+                )
+
+            return json.dumps(
+                {
+                    "success": True,
+                    "changed": True,
+                    "write_committed": True,
+                    "verified": True,
+                    **preview,
+                    "saved": saved,
+                    "message": "Pool swim length count and distance successfully set",
+                    "note": (
+                        "Garmin Connect summary updated; the original uploaded FIT file "
+                        "is unchanged"
+                    ),
+                },
+                indent=2,
+            )
+        except Exception as e:
+            return tracker.error(e)
 
     @app.tool()
     async def get_activity_splits(activity_id: Union[int, str]) -> str:
@@ -1122,7 +1509,7 @@ def register_tools(app):
         start_time: str = "09:00",
         activity_name: str = "",
         distance_km: float = 0.0,
-        time_zone: str = "UTC",
+        time_zone: Optional[str] = None,
     ) -> str:
         """Log a manual activity in Garmin Connect — useful for activities done without a watch.
 
@@ -1137,7 +1524,8 @@ def register_tools(app):
             start_time: Start time as HH:MM (24-hour, default 09:00)
             activity_name: Optional title; defaults to the type_key if not provided
             distance_km: Distance in kilometres (default 0.0 for non-distance activities)
-            time_zone: IANA time zone for the activity (default UTC)
+            time_zone: IANA time zone of date and start_time. Defaults to
+                GARMIN_TZ if set, otherwise the Garmin profile's time zone
 
         If a write fails with write_committed="unknown", check whether the
         activity exists before retrying to avoid creating a duplicate.
@@ -1167,6 +1555,7 @@ def register_tools(app):
 
             name = activity_name.strip() or type_key.replace("_", " ").title()
             start_datetime = f"{date}T{start_time}:00.000"
+            time_zone = (time_zone or "").strip() or user_timezone_name(garmin_client)
 
             tracker.sending()
             result = garmin_client.create_manual_activity(
@@ -1181,6 +1570,7 @@ def register_tools(app):
 
             return json.dumps({
                 "success": True,
+                "time_zone": time_zone,
                 "activity": result,
             }, indent=2)
         except Exception as e:

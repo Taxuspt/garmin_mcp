@@ -3678,6 +3678,58 @@ async def test_update_workout_rejects_conflicting_iterations(app_with_workouts, 
     assert result["status"] == "success"
 
 
+def _estimated(iterations=3, **fields):
+    return {
+        **_repeat_workout(iterations, float(iterations)),
+        "estimatedDurationInSecs": 180, "estimatedDistanceInMeters": 500.0, **fields,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent, duration, distance", [
+    # Steps changed and the old totals were sent back: Garmin must recalculate.
+    (_estimated(iterations=5), None, None),
+    # A new estimate is the caller's own.
+    (_estimated(iterations=5, estimatedDurationInSecs=400), 400, None),
+    # Garmin can't recalculate every workout, so a rename must keep them.
+    (_estimated(workoutName="Renamed"), 180, 500.0),
+])
+async def test_update_workout_drops_only_stale_estimates(
+    app_with_workouts, mock_garmin_client, sent, duration, distance
+):
+    mock_garmin_client.get_workout_by_id.return_value = _estimated()
+    await _text(app_with_workouts, "update_workout", {"workout_id": 7, "workout_data": sent})
+    body = mock_garmin_client.update_workout.call_args.args[1]
+    assert body.get("estimatedDurationInSecs") == duration
+    assert body.get("estimatedDistanceInMeters") == distance
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"endConditionValue": 90.0},
+    {"endCondition": {"conditionTypeId": 3, "conditionTypeKey": "distance"}},
+])
+async def test_update_workout_notices_changes_inside_repeats(
+    app_with_workouts, mock_garmin_client, change
+):
+    mock_garmin_client.get_workout_by_id.return_value = _estimated()
+    sent = _estimated()
+    sent["workoutSegments"][0]["workoutSteps"][0]["workoutSteps"][0].update(change)
+    await _text(app_with_workouts, "update_workout", {"workout_id": 7, "workout_data": sent})
+    assert "estimatedDurationInSecs" not in mock_garmin_client.update_workout.call_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_update_workout_sends_nothing_if_the_workout_cannot_be_read(
+    app_with_workouts, mock_garmin_client
+):
+    mock_garmin_client.get_workout_by_id.side_effect = Exception("unavailable")
+    args = {"workout_id": 7, "workout_data": _estimated()}
+    result = json.loads(await _text(app_with_workouts, "update_workout", args))
+    assert result["write_committed"] is False
+    mock_garmin_client.update_workout.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_copy_workout_rejects_a_blank_name(app_with_workouts, mock_garmin_client):
     args = {"workout_id": 7, "name": " "}

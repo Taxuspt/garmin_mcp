@@ -7,6 +7,7 @@ import logging
 from typing import Any, Dict, List, Optional, Union
 
 from garmin_mcp.ids import validate_id
+from garmin_mcp.request_errors import should_stop
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -149,6 +150,7 @@ def register_tools(app):
             curated_gear = []
             active_count = 0
             retired_count = 0
+            stats_stop: Optional[Exception] = None
 
             for g in gear_list:
                 uuid = g.get("uuid")
@@ -182,11 +184,15 @@ def register_tools(app):
                     gear_item["is_default_for"] = defaults_by_uuid[uuid]
 
                 # 5. Get stats if requested
-                if include_stats:
+                if include_stats and stats_stop is not None:
+                    gear_item["stats_error"] = f"Not requested after: {stats_stop}"
+                elif include_stats:
                     try:
                         stats = garmin_client.get_gear_stats(uuid)
                     except Exception as exc:
                         gear_item["stats_error"] = str(exc)
+                        if should_stop(exc):
+                            stats_stop = exc
                     else:
                         if stats:
                             distance = stats.get("totalDistance")

@@ -10,7 +10,7 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 - List recent activities with pagination support
 - Get detailed activity information
-- Edit activities: name, type, description/notes, event type, perceived effort (RPE), feel, and strength exercise sets
+- Edit activities: name, type, description/notes, event type, perceived effort (RPE), feel, pool-swim length count, and strength exercise sets
 - Access health metrics (steps, heart rate, sleep, stress, respiration)
 - View body composition data
 - Track training status and readiness
@@ -25,10 +25,10 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server registers **187 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
+This MCP server registers **192 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
 
-- ✅ Activity Management (23 tools) - includes write tools for type, description, event type, perceived effort, feel, and exercise sets
-- ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools and a compact lifestyle log over a date range
+- ✅ Activity Management (24 tools) - includes write tools for type, description, event type, perceived effort, feel, pool-swim length count, and exercise sets
+- ✅ Health & Wellness (37 tools) - includes custom lightweight summary tools, a compact lifestyle log over a date range, and logging lifestyle behaviors
 - ✅ Training & Performance (20 tools) - includes CTL/ATL/TSB, HRV, VO2 max, respiration trends, and power zones / FTP updates
 - ✅ Workouts (22 tools) - includes editing, copying, rescheduling and validating workouts, and scheduling Garmin's training plans
 - ✅ Devices (7 tools) - includes sending a workout to a device
@@ -43,7 +43,7 @@ This MCP server registers **187 tools** across 18 functional modules using [pyth
 - ✅ Courses (8 tools) - list / get details / upload GPX as course / create a routed course from waypoints or a round trip / download GPX / delete course / set course privacy (public/private)
 - ✅ Activity Analysis (4 tools) - FIT file parsing, resampled FIT streams, Power Duration Curve; requires power meter and/or Di2
 - ✅ Activity File Downloads (2 tools) - download activity files in FIT, GPX, TCX, or CSV format
-- ✅ Data Management (3 tools) - upload body composition, hydration, and blood pressure
+- ✅ Data Management (4 tools) - upload body composition, hydration, and blood pressure; delete a blood pressure reading
 - ✅ Calendar Events (8 tools) - read, create, update, and delete races, other events, and notes
 - ✅ Jet Lag Adviser (5 tools) - trips, flights, and daily light / sleep / activity guidance
 
@@ -112,6 +112,34 @@ Two tools let you download a raw activity file to disk:
 
 **First-run behavior:** if no directory is configured, `download_activity_file` returns `status: "needs_setup"`. The assistant will ask where you want to save files (suggesting the current directory as default), call `set_fit_download_dir` to persist your choice, and then retry the download automatically.
 
+### Set Pool-Swim Length Count
+
+`set_pool_swim_length_count(activity_id, active_lengths, confirm=false)` sets a pool
+swim's active-length count and derived distance together. It preserves the effective pool
+length already stored by Garmin.
+
+One use case is fixing an incorrect watch-detected lap count: a 1,025 m activity with 41
+lengths in a 25 m pool becomes 1,000 m when the count is set to 40 lengths.
+
+The first call returns a preview and does not write. Repeat it with `confirm: true` after
+checking the current count, target count, pool length, target distance, and the current
+and new average pace (per 100 m, or per 100 yd in a yard pool). `garmin_stored_pace` comes
+from Garmin's own average speed, which the tool does not write. The tool
+updates Garmin Connect's activity summary through its private web API; the originally
+uploaded FIT file and its individual length records remain unchanged.
+
+After writing, the tool reads the activity back and reports `success: true` only if the
+saved count and distance match the request. Otherwise it returns `success: false` and
+`verified: false`, with the saved values or the read-back error.
+
+```json
+{
+  "activity_id": 25195865154,
+  "active_lengths": 40,
+  "confirm": true
+}
+```
+
 ### Strength Exercise Sets
 
 `set_activity_exercise_sets(activity_id, sets)` writes structured sets onto a recorded
@@ -151,17 +179,18 @@ Some endpoints are not implemented due to performance or complexity consideratio
 - `upload_running_workout()`, `upload_cycling_workout()`, `upload_swimming_workout()` - Sport-specific workout uploads. Use `upload_workout()` for general workouts.
 
 **Maintenance & Destructive Operations:**
-- `delete_blood_pressure()` - Destructive operations require careful consideration.
-- `delete_activity()` is implemented with a confirmation gate: call once to
+- `delete_activity()` and `delete_blood_pressure()` are implemented with a confirmation gate: call once to
   preview, then again with `confirm=true` to delete. Deletions are logged to
-  stderr. There is no undo.
+  stderr. There is no undo. `delete_blood_pressure` takes the reading's
+  local date and its `version` from the preview; it re-reads the day
+  afterwards, because Garmin reports success even when nothing was deleted.
 - Internal/Auth methods: `login()`, `resume_login()`, `connectapi()`, `download()` - Handled automatically by the library.
 
 If you need any of these endpoints, please [open an issue](https://github.com/Taxuspt/garmin_mcp/issues).
 
 ## Tool Filtering
 
-This server registers 187 tools by default, which is a lot of context for an
+This server registers 192 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -181,9 +210,9 @@ stops the server at startup with the list of known profiles.
 | Profile | Tools | What it covers |
 |---|---:|---|
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
-| `health` | 61 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends, jet lag |
-| `activities` | 45 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
-| `workouts` | 42 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
+| `health` | 62 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends, jet lag |
+| `activities` | 46 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
+| `workouts` | 43 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
 | `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |
 
@@ -679,12 +708,14 @@ Your Garmin Connect credentials are read from environment variables:
 - `GARMIN_PASSWORD_FILE`: Path to a file containing your Garmin Connect password
 - `GARMIN_IS_CN`: Set to `true` to use Garmin Connect China (garmin.cn) instead of the international version (default: `false`)
 - `GARMIN_FIT_DOWNLOAD_DIR`: Default directory for downloaded activity files. When set, skips the first-run setup prompt in `download_activity_file`.
-- `GARMIN_TZ`: Your IANA time zone (e.g. `America/Los_Angeles`). `add_body_composition` and `set_blood_pressure` interpret timestamps without an offset in this zone; otherwise they use UTC, independent of the server's zone. A date-only body composition entry uses noon in this zone or UTC. An explicit offset (e.g. `2026-11-02T18:36:00-05:00`) takes precedence. Set `GARMIN_TZ` or provide an offset to preserve your local wall time and calendar day; noon UTC can be a different day in some time zones. With no timestamp, blood pressure uses the current time in `GARMIN_TZ` or UTC. `get_device_last_used` reports an offset and uses this zone if set, otherwise the server's zone.
+- `GARMIN_TZ`: Your IANA time zone (e.g. `America/Los_Angeles`). `add_body_composition`, `set_blood_pressure`, `add_weigh_in` and `add_weigh_in_with_timestamps` interpret timestamps without an offset in this zone. When it is not set, they use your Garmin profile's time zone (or the server's zone if the profile can't be read). A date-only body composition entry uses noon in the same zone. An explicit offset (e.g. `2026-11-02T18:36:00-05:00`) sets the exact moment. The blood pressure and weigh-in tools and `add_hydration_data` convert it to `GARMIN_TZ`, or to the profile's zone when it is not set, so the entry goes on your local day; `add_hydration_data` treats a time without an offset as local. `add_weigh_in_with_timestamps` sends both timestamps unchanged if you give both, for example for a weigh-in while travelling. With no timestamp, blood pressure and the weigh-in tools use the current time in the same zone. `get_device_last_used` reports an offset and uses this zone if set, otherwise the server's zone.
 - `GARMIN_FIT_CONFIG`: Path to the persisted download-directory config file (default: `~/.garminconnect_fit_config.json`).
 
 File-based secrets are useful in certain environments, such as inside a Docker container. Note that you cannot set both `GARMIN_EMAIL` and `GARMIN_EMAIL_FILE`, similarly you cannot set both `GARMIN_PASSWORD` and `GARMIN_PASSWORD_FILE`.
 
-`add_body_composition` sends an explicit UTC offset, so the result does not depend on the host's time zone. A local timestamp without an offset during a rollback is interpreted as the first occurrence in `GARMIN_TZ`; supply an explicit offset to select the intended occurrence.
+`add_body_composition` sends an explicit UTC offset, so the result does not depend on the host's time zone as long as `GARMIN_TZ` is set or the Garmin profile can be read. A local timestamp without an offset during a rollback is interpreted as the first occurrence in that zone; supply an explicit offset to select the intended occurrence.
+
+`create_manual_activity` reads its start time in `time_zone` if you pass it, otherwise in `GARMIN_TZ` or your Garmin profile's time zone; if none of these is available, it asks for one instead of guessing. `get_ecg_recordings`, `get_stats_range`, `get_energy_balance` and `get_recovery_time_remaining` determine today's date in `GARMIN_TZ`, or in the profile's zone when it is not set (or the server's zone if the profile can't be read).
 
 ### Transport
 
@@ -696,6 +727,7 @@ By default the server communicates over **stdio**, which is what Claude Desktop,
 - `GARMIN_MCP_HTTP_TOKEN`: shared secret for the HTTP transports. When set, every request to `/mcp`, `/sse` and `/messages/` must carry `Authorization: Bearer <token>`; anything else gets `401`. `/healthz` and `/readyz` stay open for probes. See [Protecting the HTTP endpoint](#protecting-the-http-endpoint).
 - `GARMIN_MCP_STATELESS_HTTP`: set to `true` to run `streamable-http` without sessions (default `false`). The MCP SDK drops a stateful session after 30 minutes idle, so the first call after an idle gap gets `404 Session not found`; some clients (including claude.ai custom connectors) report that as a failed tool call rather than re-initializing and retrying. Stateless mode has no sessions to expire. No tool in this server depends on session state, so nothing is lost. Recommended for long-lived remote deployments.
 - `GARMIN_MCP_CALL_TIMEOUT`: per-request timeout in seconds for calls to Garmin (default `90`). Garmin's API occasionally stalls a single request indefinitely; without this bound the call hangs until the MCP client's own timeout fires and reports the whole server as unresponsive. On timeout the tool returns a clear, retry-able error instead. Set to `0` to disable the bound.
+- `GARMIN_MCP_TOOL_TIMEOUT`: time limit in seconds for a whole tool call, which may make many requests (default `180`, or the request timeout if that is longer; off when the request timeout is off). It keeps long date ranges below the MCP client's own limit, about 4 minutes in Claude Desktop. When it is reached, no more requests are sent (one already under way gets at least 15 seconds); the sleep, lifestyle, training load, HRV, VO2 max and respiration range tools return the days read so far with `continue_from`, the start date for the next call. Set to `0` to disable the limit.
 
 ```bash
 GARMIN_MCP_TRANSPORT=streamable-http garmin-mcp

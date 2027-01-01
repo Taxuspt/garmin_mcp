@@ -5,7 +5,10 @@ import json
 import datetime
 from typing import Any, Dict, List, Optional, Union
 
-from garmin_mcp.local_time import read_timezone
+from garmin_mcp.ids import numeric_id, validate_date
+from garmin_mcp.local_time import user_today
+from garmin_mcp.tool_deadline import ToolDeadlineExceeded, partial_range
+from garmin_mcp.write_errors import WriteTracker
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -53,6 +56,129 @@ def _compact_lifestyle_day(
     if include_no:
         day["no"] = no
     return day
+
+
+def _curate_behavior(behavior: Dict[str, Any]) -> Dict[str, Any]:
+    """One entry of the behaviour list, with what logging it needs."""
+    curated: Dict[str, Any] = {
+        "behavior_id": behavior.get("behaviourId"),
+        "name": behavior.get("name"),
+        "category": behavior.get("category"),
+        "type": behavior.get("measurementType"),
+        "tracked": bool(behavior.get("tracked")),
+    }
+    sub_types = [
+        {"sub_type_id": sub.get("subTypeId"), "name": sub.get("name")}
+        for sub in behavior.get("subTypes") or []
+        if isinstance(sub, dict)
+    ]
+    if sub_types:
+        curated["sub_types"] = sub_types
+    return curated
+
+
+def _find_behavior(behavior_id: int, date: str) -> Dict[str, Any]:
+    """The behaviour with this id, if its entries on ``date`` can be read back."""
+    for behavior in garmin_client.get_lifestyle_behaviors(date) or []:
+        if isinstance(behavior, dict) and behavior.get("behaviourId") == behavior_id:
+            if not behavior.get("tracked"):
+                raise ValueError(
+                    f"{behavior.get('name')} is not tracked on {date}, so Garmin would "
+                    "not show the entry. Turn it on in Garmin Connect first."
+                )
+            return behavior
+    raise ValueError(
+        f"No behavior with ID {behavior_id}. Use get_lifestyle_behaviors to find it."
+    )
+
+
+def _behavior_status(behavior_id: int, date: str) -> Dict[str, Any]:
+    """What the daily log holds for a behaviour: YES, NO or NOT_RECORDED."""
+    data = garmin_client.get_lifestyle_logging_data(date)
+    logs = data.get("dailyLogsReport") if isinstance(data, dict) else None
+    for log in logs or []:
+        if isinstance(log, dict) and log.get("behaviourId") == behavior_id:
+            entry: Dict[str, Any] = {"status": log.get("logStatus") or "NOT_RECORDED"}
+            amounts = _amounts_by_sub_type(log.get("details"))
+            if amounts:
+                entry["amounts"] = amounts
+            return entry
+    raise ValueError(f"Behavior {behavior_id} is not in the daily log for {date}")
+
+
+def _amounts_by_sub_type(details: Any) -> Dict[str, int]:
+    """Logged amounts by sub-type id, or under "amount" without a sub-type."""
+    return {
+        str(d.get("subTypeId") or "amount"): d["amount"]
+        for d in details or []
+        if isinstance(d, dict) and d.get("amount")
+    }
+
+
+def _check_amounts(
+    behavior: Dict[str, Any],
+    logged: bool,
+    amount: Optional[int],
+    sub_type_amounts: Optional[Dict[str, int]],
+) -> Dict[str, int]:
+    """Refuse amounts that do not fit the behaviour, which Garmin gets as given."""
+    name = behavior.get("name")
+    if not logged:
+        if amount is not None or sub_type_amounts is not None:
+            raise ValueError("Amounts can only be given with logged=true")
+        return {}
+    if behavior.get("measurementType") != "QUANTITY":
+        if amount is not None or sub_type_amounts is not None:
+            raise ValueError(f"{name} is a yes/no behavior and takes no amount")
+        return {}
+    known = {
+        str(sub.get("subTypeId")): sub.get("name")
+        for sub in behavior.get("subTypes") or []
+        if isinstance(sub, dict)
+    }
+    if not known:
+        if amount is None or sub_type_amounts is not None:
+            raise ValueError(f"{name} is a count: give amount, from 1 to 25")
+        return {"amount": amount}
+    if not sub_type_amounts or amount is not None:
+        raise ValueError(
+            f"{name} is counted by sub-type: give sub_type_amounts, with IDs from {known}"
+        )
+    unknown = sorted(set(sub_type_amounts) - set(known))
+    if unknown:
+        raise ValueError(f"{name} has no sub-type {', '.join(unknown)}; it has {known}")
+    return dict(sub_type_amounts)
+
+
+def _lifestyle_write_result(
+    behavior: Dict[str, Any], date: str, before: Dict[str, Any], wanted: Dict[str, Any]
+) -> str:
+    """Read an accepted write back and say whether Garmin now shows it."""
+    result: Dict[str, Any] = {
+        "status": "success",
+        "write_committed": True,
+        "verified": False,
+        "behavior": behavior.get("name"),
+        "date": date,
+        "before": before,
+        "submitted": wanted,
+    }
+    try:
+        saved = _behavior_status(behavior["behaviourId"], date)
+    except Exception as e:
+        result["message"] = (
+            "Garmin accepted the change, but it could not be read back. Check it "
+            "with get_lifestyle_logging_data before changing it again."
+        )
+        result["confirmation_error"] = str(e)
+    else:
+        result["saved"] = saved
+        result["verified"] = saved == wanted
+        if saved != wanted:
+            result["message"] = (
+                "Garmin accepted the change, but the saved entry differs from it."
+            )
+    return json.dumps(result, indent=2, ensure_ascii=False)
 
 
 def _as_snapshot_list(payload: Any) -> List[Dict[str, Any]]:
@@ -271,7 +397,7 @@ def _collect_recovery_time(
         now = datetime.datetime.now(datetime.timezone.utc)
     # The tool's default date is the user's local today. A current estimate from
     # recent activities cannot establish the recovery clock on another day.
-    is_today = date_str == now.astimezone(read_timezone()).date().isoformat()
+    is_today = date_str == user_today(client, now).isoformat()
     if is_today:
         curated = _recovery_from_recent_activities(client, now, source_errors)
         if curated:
@@ -630,7 +756,7 @@ def register_tools(app):
         enters an average as zero.
 
         The current date is determined by GARMIN_TZ if set, otherwise by the
-        server's local time zone.
+        Garmin profile's time zone.
 
         Maximum range: 28 days per call (Garmin's own limit for this endpoint).
 
@@ -655,6 +781,7 @@ def register_tools(app):
         try:
             calories_resp = garmin_client.connectapi(url, params={"statsType": "CALORIES"})
             steps_resp = garmin_client.connectapi(url, params={"statsType": "STEPS"})
+            today = user_today(garmin_client).isoformat()
         except Exception as e:
             return f"Error retrieving stats range: {str(e)}"
 
@@ -667,7 +794,6 @@ def register_tools(app):
             for entry in (steps_resp or {}).get("values") or []
         }
 
-        today = datetime.datetime.now(read_timezone()).date().isoformat()
         daily = []
         current = start
         while current <= end:
@@ -777,7 +903,7 @@ def register_tools(app):
           percentage are used (skips weight-only manual entries).
 
         The current date is determined by GARMIN_TZ if set, otherwise by the
-        server's local time zone.
+        Garmin profile's time zone.
 
         Needs at least 2 qualifying body-composition readings to derive a
         trend, and to pass the span/leverage gate above to derive a TDEE from
@@ -810,10 +936,10 @@ def register_tools(app):
             intake_by_date = _fetch_daily_intake(garmin_client, start, end)
             expenditure_by_date = _fetch_daily_calories(garmin_client, start, end)
             body_comp = garmin_client.get_body_composition(start_date, end_date)
+            today_date = user_today(garmin_client)
         except Exception as e:
             return f"Error retrieving energy balance data: {str(e)}"
 
-        today_date = datetime.datetime.now(read_timezone()).date()
         today = today_date.isoformat()
 
         logged_days = [
@@ -1351,6 +1477,8 @@ def register_tools(app):
         few weeks for quick checks. Maximum: 90 nights per call.
         Empty nights are skipped; a failed request stops the range and returns
         an error identifying the failed date.
+        If the time limit is reached, returns the nights read so far with
+        continue_from, the start_date for the next call.
 
         Args:
             start_date: Start date in YYYY-MM-DD format
@@ -1370,6 +1498,7 @@ def register_tools(app):
             return "end_date must be on or after start_date."
 
         nights = []
+        partial: Dict[str, Any] = {}
         current = start
         while current <= end:
             date_str = current.isoformat()
@@ -1381,10 +1510,13 @@ def register_tools(app):
                     if len(entry) > 1:  # has more than just date
                         nights.append(entry)
             except Exception as e:
+                if isinstance(e, ToolDeadlineExceeded) and current > start:
+                    partial = partial_range(date_str, end_date)
+                    break
                 return f"Error retrieving sleep data for {date_str}: {str(e)}"
             current += datetime.timedelta(days=1)
 
-        if not nights:
+        if not nights and not partial:
             return f"No sleep data found between {start_date} and {end_date}."
 
         return json.dumps({
@@ -1392,6 +1524,7 @@ def register_tools(app):
             "end_date": end_date,
             "nights_requested": days,
             "nights_returned": len(nights),
+            **partial,
             "nights": nights,
         }, indent=2)
 
@@ -1602,6 +1735,8 @@ def register_tools(app):
         Garmin Connect has no range endpoint for this, so one request per day
         is made internally; at most 90 days per call. A failed request stops
         the range and returns an error identifying the failed date.
+        If the time limit is reached, returns the days read so far with
+        continue_from, the start_date for the next call.
         Each day lists only the behaviours marked YES (with drink amounts for
         quantity behaviours such as caffeine and alcohol). Days the user has
         not filled in are listed under ``not_logged`` instead. On a partly
@@ -1627,12 +1762,16 @@ def register_tools(app):
 
         days: List[Dict[str, Any]] = []
         not_logged: List[str] = []
+        partial: Dict[str, Any] = {}
         for offset in range(span):
             date = (start + datetime.timedelta(days=offset)).isoformat()
             try:
                 data = garmin_client.get_lifestyle_logging_data(date)
                 day = _compact_lifestyle_day(data, include_no)
             except Exception as e:
+                if isinstance(e, ToolDeadlineExceeded) and offset > 0:
+                    partial = partial_range(date, end.isoformat())
+                    break
                 return f"Error retrieving lifestyle logging data for {date}: {str(e)}"
             if day is None:
                 not_logged.append(date)
@@ -1642,12 +1781,139 @@ def register_tools(app):
             {
                 "start_date": start.isoformat(),
                 "end_date": end.isoformat(),
+                **partial,
                 "days": days,
                 "not_logged": not_logged,
             },
             indent=2,
             ensure_ascii=False,
         )
+
+    @app.tool()
+    async def get_lifestyle_behaviors(date: str, tracked_only: bool = True) -> str:
+        """List the lifestyle behaviors that can be logged, with their IDs
+
+        ``type`` is NONE for a yes/no behavior and QUANTITY for a count. A
+        count with ``sub_types``, such as alcohol, is logged per sub-type.
+
+        Args:
+            date: Date in YYYY-MM-DD format; tracking can change from day to day
+            tracked_only: Only the behaviors tracked on that date (default).
+                False lists every behavior Garmin knows.
+        """
+        try:
+            behaviors = garmin_client.get_lifestyle_behaviors(validate_date(date))
+            curated = [
+                _curate_behavior(b)
+                for b in behaviors or []
+                if isinstance(b, dict) and (b.get("tracked") or not tracked_only)
+            ]
+            if not curated:
+                return f"No lifestyle behaviors found for {date}"
+            return json.dumps(curated, indent=2, ensure_ascii=False)
+        except Exception as e:
+            return f"Error retrieving lifestyle behaviors: {str(e)}"
+
+    @app.tool()
+    async def log_lifestyle_behavior(
+        behavior_id: Union[int, str],
+        date: str,
+        logged: bool,
+        amount: Optional[int] = None,
+        sub_type_amounts: Optional[Dict[str, int]] = None,
+    ) -> str:
+        """Record yes or no for one lifestyle behavior on one day
+
+        Only use this when the user asked for this entry. It replaces the
+        behavior's entry for that day, including its amounts, and leaves the
+        other behaviors alone. A behavior the user did not answer is "not
+        recorded", which is not a no: use clear_lifestyle_behavior_log for it.
+        The entry is read back, and ``verified`` says whether Garmin shows it.
+
+        Args:
+            behavior_id: ID from get_lifestyle_behaviors
+            date: Date in YYYY-MM-DD format
+            logged: True for yes, False for no
+            amount: How many, from 1 to 25, for a count without sub-types
+            sub_type_amounts: How many of each sub-type, for a count with
+                sub-types, as {"sub_type_id": amount}
+        """
+        tracker = WriteTracker(
+            "log_lifestyle_behavior",
+            "Error logging lifestyle behavior",
+            check_with="get_lifestyle_logging_data",
+        )
+        try:
+            behavior_id = numeric_id(behavior_id, "behavior_id")
+            date = validate_date(date)
+            behavior = _find_behavior(behavior_id, date)
+            amounts = _check_amounts(behavior, logged, amount, sub_type_amounts)
+            wanted: Dict[str, Any] = {"status": "YES" if logged else "NO"}
+            if amounts:
+                wanted["amounts"] = amounts
+            before = _behavior_status(behavior_id, date)
+            tracker.sending()
+            garmin_client.log_lifestyle_behavior(
+                behavior_id,
+                date,
+                logged=logged,
+                amount=amount,
+                sub_type_amounts=sub_type_amounts,
+            )
+            tracker.committed()
+            return _lifestyle_write_result(behavior, date, before, wanted)
+        except Exception as e:
+            return tracker.error(e)
+
+    @app.tool()
+    async def clear_lifestyle_behavior_log(
+        behavior_id: Union[int, str], date: str, confirm: bool = False
+    ) -> str:
+        """Set one lifestyle behavior back to "not recorded" for one day
+
+        Call once with confirm=false (the default) to preview the entry, then
+        call again with confirm=true to remove it.
+
+        Args:
+            behavior_id: ID from get_lifestyle_behaviors
+            date: Date in YYYY-MM-DD format
+            confirm: Must be true to actually remove the entry
+        """
+        tracker = WriteTracker(
+            "clear_lifestyle_behavior_log",
+            "Error clearing lifestyle behavior",
+            check_with="get_lifestyle_logging_data",
+        )
+        try:
+            behavior_id = numeric_id(behavior_id, "behavior_id")
+            date = validate_date(date)
+            behavior = _find_behavior(behavior_id, date)
+            before = _behavior_status(behavior_id, date)
+            if before["status"] == "NOT_RECORDED":
+                return f"{behavior.get('name')} has no entry on {date}."
+            if not confirm:
+                return json.dumps(
+                    {
+                        "status": "needs_confirmation",
+                        "behavior": behavior.get("name"),
+                        "date": date,
+                        "entry": before,
+                        "message": (
+                            "This removes the entry. Call again with confirm=true "
+                            "to proceed."
+                        ),
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            tracker.sending()
+            garmin_client.clear_lifestyle_behavior_log(behavior_id, date)
+            tracker.committed()
+            return _lifestyle_write_result(
+                behavior, date, before, {"status": "NOT_RECORDED"}
+            )
+        except Exception as e:
+            return tracker.error(e)
 
     @app.tool()
     async def get_weekly_steps(end_date: str, weeks: int = 4) -> str:
@@ -1834,20 +2100,21 @@ def register_tools(app):
         retains the same value explicitly. For today only, when snapshots are
         absent, the tool estimates remaining recovery by decaying recent activity
         assignments and reports the estimate's as_of time. Today uses GARMIN_TZ
-        if set, otherwise the server's local date. Request failures are reported
+        if set, otherwise the Garmin profile's time zone. Request failures are reported
         as errors, or source_errors when another source supplies usable data.
 
         Args:
             date: Date in YYYY-MM-DD format. Defaults to today.
         """
+        date = (date or "").strip()
         try:
-            today = datetime.datetime.now(read_timezone()).date()
-            date = (date or "").strip() or today.isoformat()
-            datetime.datetime.strptime(date, "%Y-%m-%d")
+            if date:
+                datetime.datetime.strptime(date, "%Y-%m-%d")
         except ValueError:
             return f"Invalid date {date!r}. Use YYYY-MM-DD."
 
         try:
+            date = date or user_today(garmin_client).isoformat()
             curated = _collect_recovery_time(garmin_client, date)
             return json.dumps(curated, indent=2)
         except Exception as e:
