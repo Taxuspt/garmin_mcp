@@ -1809,6 +1809,11 @@ def register_tools(app):
                 if isinstance(b, dict) and (b.get("tracked") or not tracked_only)
             ]
             if not curated:
+                if behaviors and tracked_only:
+                    return (
+                        f"No lifestyle behaviors are tracked on {date}. Call again "
+                        "with tracked_only=false to list every behavior."
+                    )
                 return f"No lifestyle behaviors found for {date}"
             return json.dumps(curated, indent=2, ensure_ascii=False)
         except Exception as e:
