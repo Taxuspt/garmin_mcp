@@ -1962,3 +1962,33 @@ async def test_get_activities_by_date_type_list_failure_is_not_cached(
     await app_with_activity_management.call_tool("get_activities_by_date", args)
     params = mock_garmin_client.connectapi.call_args.kwargs["params"]
     assert params["activityType"] == "fitness_equipment"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, args", [
+    ("get_activities", {}),
+    ("get_activities_by_date", {"start_date": "2024-01-15", "end_date": "2024-01-15"}),
+    ("get_activities_fordate", {"date": "2024-01-15"}),
+])
+async def test_activity_lists_give_local_and_gmt_start_times(
+    app_with_activity_management, mock_garmin_client, tool, args
+):
+    timed = {
+        "activityId": 1,
+        "startTimeLocal": "2024-01-15 21:00:00",
+        "startTimeGMT": "2024-01-16 02:00:00",
+    }
+    untimed = {"activityId": 2, "startTimeLocal": "2024-01-15 07:00:00"}
+    activities = [timed, untimed]
+    mock_garmin_client.get_activities.return_value = activities
+    mock_garmin_client.connectapi.return_value = activities
+    mock_garmin_client.get_activities_fordate.return_value = {
+        "ActivitiesForDay": {"payload": activities}
+    }
+
+    result = await app_with_activity_management.call_tool(tool, args)
+
+    first, second = json.loads(result[0][0].text)["activities"]
+    assert first["start_time"] == "2024-01-15 21:00:00"
+    assert first["start_time_gmt"] == "2024-01-16 02:00:00"
+    assert "start_time_gmt" not in second

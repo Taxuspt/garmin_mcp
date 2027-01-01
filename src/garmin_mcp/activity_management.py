@@ -404,6 +404,8 @@ def register_tools(app):
                               observed in practice in any activity back to 2012
                               (oldest activities sampled on this account)
 
+        start_time is the activity's local time; start_time_gmt is GMT (UTC).
+
         Args:
             start_date: Start date in YYYY-MM-DD format
             end_date: End date in YYYY-MM-DD format
@@ -484,6 +486,7 @@ def register_tools(app):
                     "type": (a.get('activityType') or {}).get('typeKey'),
                     "event_type": (a.get('eventType') or {}).get('typeKey'),
                     "start_time": a.get('startTimeLocal'),
+                    "start_time_gmt": a.get('startTimeGMT'),
                     "distance_meters": a.get('distance'),
                     "duration_seconds": a.get('duration'),
                     "calories": a.get('calories'),
@@ -504,6 +507,8 @@ def register_tools(app):
     @app.tool()
     async def get_activities_fordate(date: str) -> str:
         """Get activities for a specific date
+
+        start_time is the activity's local time; start_time_gmt is GMT (UTC).
 
         Args:
             date: Date in YYYY-MM-DD format
@@ -533,6 +538,7 @@ def register_tools(app):
                     "type": (a.get('activityType') or {}).get('typeKey'),
                     "event_type": (a.get('eventType') or {}).get('typeKey'),
                     "start_time": a.get('startTimeLocal'),
+                    "start_time_gmt": a.get('startTimeGMT'),
                     "distance_meters": a.get('distance'),
                     "duration_seconds": a.get('duration'),
                     "calories": a.get('calories'),
@@ -1445,6 +1451,8 @@ def register_tools(app):
         for browsing through large activity lists when you do not need to filter
         by date range, or as a complement to get_activities_by_date.
 
+        start_time is the activity's local time; start_time_gmt is GMT (UTC).
+
         Each activity includes an event_type field. Common values: "race",
         "training", "uncategorized" (no event type set by the user — common for
         Peloton imports and untagged runs). Filter for races with
@@ -1482,6 +1490,7 @@ def register_tools(app):
                     "type": (a.get('activityType') or {}).get('typeKey'),
                     "event_type": (a.get('eventType') or {}).get('typeKey'),
                     "start_time": a.get('startTimeLocal'),
+                    "start_time_gmt": a.get('startTimeGMT'),
                     "distance_meters": a.get('distance'),
                     "duration_seconds": a.get('duration'),
                     "moving_duration_seconds": a.get('movingDuration'),
