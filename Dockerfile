@@ -4,8 +4,8 @@
 # stage points at this interpreter.
 ARG PYTHON_IMAGE=python:3.12-slim
 
-# Pin uv so rebuilding the same commit installs the same way; bump this tag by
-# hand.
+# Pin uv so rebuilding the same commit installs the same way (Dependabot
+# bumps this tag).
 FROM ghcr.io/astral-sh/uv:0.12.23 AS uv
 
 FROM ${PYTHON_IMAGE} AS builder
