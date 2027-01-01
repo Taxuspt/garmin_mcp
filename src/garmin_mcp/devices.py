@@ -536,8 +536,9 @@ def register_tools(app):
                 "course_id": course_id,
                 "course_name": course_name,
                 "device_id": device_id,
+                "device_name": device.get("productDisplayName"),
                 "message": (
-                    f"Queued course {course_id} for device {device_id}; "
+                    f"Queued course {course_id} for {_device_name(device)}; "
                     "it arrives on the device at its next sync"
                 ),
             }, indent=2)
@@ -550,8 +551,9 @@ def register_tools(app):
 
         Workouts and courses sent with push_workout_to_device or
         push_course_to_device (or "Send to Device" in the apps) wait here
-        until the device next syncs; an item that is gone has reached the
-        device. Garmin's own items, such as settings changes and software
+        until the device next syncs. An item that is not listed is not
+        waiting, which alone does not tell whether it was delivered, removed
+        or never queued. Garmin's own items, such as settings changes and software
         updates, are listed too.
 
         Args:
@@ -580,7 +582,8 @@ def register_tools(app):
                     "pending_count": len(items),
                     "pending": items,
                     "message": (
-                        "Nothing is waiting; everything sent has reached the device."
+                        "Nothing is waiting"
+                        + (f" for device {device_id}." if device_id is not None else ".")
                         if not items
                         else "These arrive on the device at its next sync."
                     ),

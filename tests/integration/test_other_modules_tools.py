@@ -1340,6 +1340,7 @@ async def test_push_course_to_device_queues_course_message(app_with_devices, moc
     data = json.loads(result[0][0].text)
     assert data["status"] == "success"
     assert data["course_name"] == "Old Town"
+    assert data["device_name"] == "fenix 8"
     args, kwargs = mock_garmin_client.client.post.call_args
     assert args == ("connectapi", "device-service/devicemessage/messages")
     assert kwargs["json"] == [{
@@ -1501,7 +1502,19 @@ async def test_get_device_message_queue_empty(app_with_devices, mock_garmin_clie
 
     data = json.loads(result[0][0].text)
     assert data["pending_count"] == 0
-    assert "reached the device" in data["message"]
+    assert data["message"] == "Nothing is waiting."
+
+
+@pytest.mark.asyncio
+async def test_get_device_message_queue_names_the_device_it_filtered_by(
+    app_with_devices, mock_garmin_client
+):
+    """An unknown device ID also matches nothing, so the message names it."""
+    mock_garmin_client.client.connectapi.return_value = _QUEUE
+
+    result = await app_with_devices.call_tool("get_device_message_queue", {"device_id": 42})
+
+    assert json.loads(result[0][0].text)["message"] == "Nothing is waiting for device 42."
 
 
 @pytest.mark.asyncio
@@ -1533,6 +1546,41 @@ async def test_remove_device_message_keeps_garmins_own_items(app_with_devices, m
     data = json.loads(result[0][0].text)
     assert "only workouts and courses can be removed" in data["message"]
     mock_garmin_client.client.delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_remove_device_message_removes_a_workout(app_with_devices, mock_garmin_client):
+    mock_garmin_client.client.connectapi.return_value = _QUEUE
+
+    result = await app_with_devices.call_tool("remove_device_message", {"message_id": 902, "confirm": True})
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "success"
+    assert data["item"]["type"] == "workouts"
+    mock_garmin_client.client.delete.assert_called_once_with(
+        "connectapi", "/device-service/devicemessage/message/902"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure, committed",
+    [
+        (GarminConnectConnectionError("API Error 404"), False),
+        (GarminConnectConnectionError("API Error 503"), "unknown"),
+    ],
+)
+async def test_remove_device_message_delete_fails(
+    app_with_devices, mock_garmin_client, failure, committed
+):
+    mock_garmin_client.client.connectapi.return_value = _QUEUE
+    mock_garmin_client.client.delete.side_effect = failure
+
+    result = await app_with_devices.call_tool("remove_device_message", {"message_id": 901, "confirm": True})
+
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "error"
+    assert data["write_committed"] == committed
 
 
 @pytest.mark.asyncio

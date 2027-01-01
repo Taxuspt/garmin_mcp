@@ -211,7 +211,7 @@ stops the server at startup with the list of known profiles.
 |---|---:|---|
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 62 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends, jet lag |
-| `activities` | 47 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
+| `activities` | 48 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
 | `workouts` | 43 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
 | `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |

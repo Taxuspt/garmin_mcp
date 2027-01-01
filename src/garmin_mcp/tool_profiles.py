@@ -155,6 +155,7 @@ ACTIVITIES_TOOLS = CORE_TOOLS | frozenset(
         "get_course_details",
         "get_courses",
         "get_device_message_queue",
+        "get_devices",
         "push_course_to_device",
         "remove_device_message",
         "set_course_privacy",
