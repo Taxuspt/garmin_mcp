@@ -71,6 +71,57 @@ def resolve_weight_goal_target_date(stored_target, date, target_date=None):
     return None, None
 
 
+def _weigh_ins_for(date):
+    """Return the day's weigh-in entries, or ``None`` when they cannot be read."""
+    try:
+        data = garmin_client.get_daily_weigh_ins(date)
+    except Exception:
+        return None
+    if not data:
+        return []
+    entries = data.get("dateWeightList") if isinstance(data, dict) else None
+    if entries is None:
+        return []
+    return entries if isinstance(entries, list) else None
+
+
+def _remove_settings_weigh_in(date, before, starting_weight):
+    """Delete the weigh-in Garmin records as a side effect of a settings PUT.
+
+    ``PUT /nutrition-service/settings/{date}`` carries the plan's
+    ``startingWeight``, and Garmin logs that value as a ``MANUAL`` weigh-in for
+    the day each time the settings are written. A caller that sets the goals
+    daily therefore fills the weight history with copies of the starting
+    weight, which drags the weight trend toward it.
+
+    Only an entry that was not there before the write, is ``MANUAL`` and equals
+    ``startingWeight`` is removed, so scale readings and weigh-ins the user
+    entered are never touched. Returns the number removed, or ``None`` when the
+    weigh-ins could not be compared.
+    """
+    if before is None or not isinstance(starting_weight, (int, float)) or not starting_weight:
+        return None
+    after = _weigh_ins_for(date)
+    if after is None:
+        return None
+    known = {entry.get("samplePk") for entry in before if isinstance(entry, dict)}
+    removed = 0
+    for entry in after:
+        if not isinstance(entry, dict):
+            continue
+        sample_pk = entry.get("samplePk")
+        weight = entry.get("weight")
+        if sample_pk is None or sample_pk in known:
+            continue
+        if entry.get("sourceType") != "MANUAL":
+            continue
+        if not isinstance(weight, (int, float)) or abs(weight - starting_weight) > 0.5:
+            continue
+        garmin_client.delete_weigh_in(sample_pk, date)
+        removed += 1
+    return removed
+
+
 def _extract_http_status(exc: Exception) -> Optional[int]:
     """Return an HTTP status code from structured exception fields when available.
 
@@ -461,6 +512,12 @@ def register_tools(app):
         have not been independently verified. Returned goals come from Garmin's
         response, or a settings read-back when the update has no response body.
 
+        Garmin records the plan's startingWeight as a manual weigh-in each time
+        these settings are written. That entry is removed again after the
+        update; ``side_effect_weigh_ins_removed`` reports how many were removed
+        (null when the day's weigh-ins could not be checked). Weigh-ins that
+        existed before the update are never touched.
+
         Args:
             date: Date in YYYY-MM-DD format (settings are typically set once and
                   inherited across days, but Garmin accepts per-day overrides)
@@ -520,9 +577,18 @@ def register_tools(app):
                     return "Could not read current macro goals — cannot apply update."
                 macros.update({key: value for key, value in macro_overrides.items() if value is not None})
                 current["macroGoals"] = macros
+            weigh_ins_before = _weigh_ins_for(date)
             tracker.sending()
             resp = garmin_client.client.put("connectapi", url, json=current, api=True)
             tracker.committed()
+            # The settings are stored at this point; a failure while tidying up
+            # the weigh-in Garmin adds must not be reported as a failed update.
+            try:
+                removed_weigh_ins = _remove_settings_weigh_in(
+                    date, weigh_ins_before, current.get("startingWeight")
+                )
+            except Exception:
+                removed_weigh_ins = None
             result = resp
             if not result:
                 try:
@@ -541,6 +607,7 @@ def register_tools(app):
                 "protein_grams": result_macros.get("protein"),
                 "weight_goal_target_date": result.get("targetDate"),
                 "auto_calorie_adjustment": result.get("autoCalorieAdjustment"),
+                "side_effect_weigh_ins_removed": removed_weigh_ins,
             }, indent=2)
         except Exception as e:
             return tracker.error(e)
