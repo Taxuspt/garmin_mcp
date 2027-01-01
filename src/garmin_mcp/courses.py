@@ -47,6 +47,23 @@ _EARTH_RADIUS_M = 6371000.0
 _MAX_GPX_BYTES = 10 * 1024 * 1024
 
 
+def _course_activity(course: Dict[str, Any]) -> Optional[str]:
+    """The course's activity type key.
+
+    The course list has an activityType object; a single course has only
+    activityTypePk.
+    """
+    activity_type = course.get("activityType")
+    if isinstance(activity_type, dict) and activity_type.get("typeKey"):
+        return activity_type["typeKey"]
+    return _ACTIVITY_TYPE_NAMES.get(course.get("activityTypePk"))
+
+
+def _course_point_type(point: Dict[str, Any]) -> Optional[str]:
+    """The course point's type; Garmin returns it as coursePointType."""
+    return point.get("coursePointType") or point.get("pointType")
+
+
 def _haversine(p1: Dict[str, float], p2: Dict[str, float]) -> float:
     lat1, lon1 = math.radians(p1["latitude"]), math.radians(p1["longitude"])
     lat2, lon2 = math.radians(p2["latitude"]), math.radians(p2["longitude"])
@@ -80,6 +97,22 @@ _ACTIVITY_TYPE_IDS = {
     "road_biking": 10,
     "gravel_cycling": 143,
     "other": 4,
+}
+
+
+# The same typeIds by name, for reading courses. Ones saved with the walking
+# and generic cycling types exist too, although new ones are not.
+_ACTIVITY_TYPE_NAMES = {
+    1: "running",
+    2: "cycling",
+    3: "hiking",
+    4: "other",
+    5: "mountain_biking",
+    6: "trail_running",
+    9: "walking",
+    10: "road_biking",
+    143: "gravel_cycling",
+    154: "obstacle_run",
 }
 
 
@@ -219,12 +252,10 @@ def _course_preview(client: Any, course_id: int) -> Dict[str, Any]:
         if course is None:
             return preview
 
-    activity_type = course.get("activityType")
-    activity_type = activity_type if isinstance(activity_type, dict) else {}
     preview.update(
         {
             "name": course.get("courseName"),
-            "activity": activity_type.get("typeKey"),
+            "activity": _course_activity(course),
             "distance_m": course.get("distanceInMeters") or course.get("distanceMeter"),
             "created": course.get("createdDateFormatted"),
         }
@@ -283,7 +314,7 @@ def register_tools(app):
             course_points = [
                 {
                     "name": cp.get("name"),
-                    "type": cp.get("pointType"),
+                    "type": _course_point_type(cp),
                     "lat": cp.get("lat"),
                     "lon": cp.get("lon"),
                     "distance_m": cp.get("distance"),
@@ -302,7 +333,7 @@ def register_tools(app):
                 "elevation_loss_m": _first_present(
                     data, "elevationLossInMeters", "elevationLossMeter"
                 ),
-                "activity": (data.get("activityType") or {}).get("typeKey"),
+                "activity": _course_activity(data),
                 "waypoints_count": len(course_points),
                 "waypoints": course_points,
                 "geo_points_count": len(geo_points),
@@ -353,11 +384,11 @@ def register_tools(app):
             for cp in course_points:
                 lat, lon = cp.get("lat"), cp.get("lon")
                 if lat is not None and lon is not None:
-                    cp_name = cp.get("name") or cp.get("pointType") or "Waypoint"
-                    cp_type = cp.get("pointType") or "GENERIC"
+                    cp_type = _course_point_type(cp)
+                    cp_name = cp.get("name") or cp_type or "Waypoint"
                     lines.append(f"  <wpt lat='{_gpx_decimal(lat)}' lon='{_gpx_decimal(lon)}'>")
                     lines.append(f"    <name>{escape(cp_name)}</name>")
-                    lines.append(f"    <type>{escape(cp_type)}</type>")
+                    lines.append(f"    <type>{escape(cp_type or 'GENERIC')}</type>")
                     lines.append("  </wpt>")
 
             lines.append("  <trk>")
