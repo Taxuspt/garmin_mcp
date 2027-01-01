@@ -3,8 +3,8 @@
 Write tools hand garminconnect timestamps with an explicit UTC offset, so the
 instant never depends on the server host's zone (in Docker or a remote HTTP
 deployment the host usually runs in UTC while the user doesn't). GARMIN_TZ (an IANA name such as "America/Los_Angeles") says which zone the
-user's local times are in. Without it, tools that pass their client to
-resolve_local_time use the Garmin profile's zone; the others default to UTC.
+user's local times are in. Without it, the write tools use the Garmin
+profile's zone, by passing their client to resolve_local_time.
 """
 
 import datetime

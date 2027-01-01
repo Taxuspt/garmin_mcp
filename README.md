@@ -25,10 +25,10 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server registers **187 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
+This MCP server registers **190 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
 
 - ✅ Activity Management (24 tools) - includes write tools for type, description, event type, perceived effort, feel, pool-swim length count, and exercise sets
-- ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools and a compact lifestyle log over a date range
+- ✅ Health & Wellness (37 tools) - includes custom lightweight summary tools, a compact lifestyle log over a date range, and logging lifestyle behaviors
 - ✅ Training & Performance (20 tools) - includes CTL/ATL/TSB, HRV, VO2 max, respiration trends, and power zones / FTP updates
 - ✅ Workouts (22 tools) - includes editing, copying, rescheduling and validating workouts, and scheduling Garmin's training plans
 - ✅ Devices (7 tools) - includes sending a workout to a device
@@ -190,7 +190,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 187 tools by default, which is a lot of context for an
+This server registers 190 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
@@ -212,7 +212,7 @@ stops the server at startup with the list of known profiles.
 | `minimal` | 20 | Recent activities with splits, daily stats, sleep, HRV, stress, body battery, training readiness and status |
 | `health` | 62 | Every health_wellness tool plus weight, body composition, blood pressure, hydration, women's health, fitness age, HRV and respiration trends, jet lag |
 | `activities` | 44 | Activity list, detail, splits and edits; FIT analysis and power curve; gear; courses |
-| `workouts` | 42 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
+| `workouts` | 43 | Workout library, upload, validate, schedule and delete; the high-level builders; the calendar |
 | `training` | 40 | Training status, load, effect, VO2max, FTP and power zones (read and update), lactate threshold, endurance and hill scores, readiness, recovery time, personal records, race predictions, goals, badges |
 | `nutrition` | 23 | Food log, custom foods, daily nutrition settings, hydration, energy balance |
 
@@ -708,12 +708,12 @@ Your Garmin Connect credentials are read from environment variables:
 - `GARMIN_PASSWORD_FILE`: Path to a file containing your Garmin Connect password
 - `GARMIN_IS_CN`: Set to `true` to use Garmin Connect China (garmin.cn) instead of the international version (default: `false`)
 - `GARMIN_FIT_DOWNLOAD_DIR`: Default directory for downloaded activity files. When set, skips the first-run setup prompt in `download_activity_file`.
-- `GARMIN_TZ`: Your IANA time zone (e.g. `America/Los_Angeles`). `add_body_composition`, `set_blood_pressure`, `add_weigh_in` and `add_weigh_in_with_timestamps` interpret timestamps without an offset in this zone. When it is not set, the weigh-in tools use your Garmin profile's time zone (or the server's zone if the profile can't be read), and the other two use UTC. A date-only body composition entry uses noon in this zone or UTC. An explicit offset (e.g. `2026-11-02T18:36:00-05:00`) takes precedence. The weigh-in tools and `add_hydration_data` convert a timestamp with an offset to `GARMIN_TZ`, or to the profile's zone when it is not set, so the entry goes on your local day; `add_hydration_data` treats a time without an offset as local. `add_weigh_in_with_timestamps` sends both timestamps unchanged if you give both, for example for a weigh-in while travelling. Set `GARMIN_TZ` or provide an offset to preserve your local wall time and calendar day; noon UTC can be a different day in some time zones. With no timestamp, blood pressure and the weigh-in tools use the current time in the same zone. `get_device_last_used` reports an offset and uses this zone if set, otherwise the server's zone.
+- `GARMIN_TZ`: Your IANA time zone (e.g. `America/Los_Angeles`). `add_body_composition`, `set_blood_pressure`, `add_weigh_in` and `add_weigh_in_with_timestamps` interpret timestamps without an offset in this zone. When it is not set, they use your Garmin profile's time zone (or the server's zone if the profile can't be read). A date-only body composition entry uses noon in the same zone. An explicit offset (e.g. `2026-11-02T18:36:00-05:00`) sets the exact moment. The blood pressure and weigh-in tools and `add_hydration_data` convert it to `GARMIN_TZ`, or to the profile's zone when it is not set, so the entry goes on your local day; `add_hydration_data` treats a time without an offset as local. `add_weigh_in_with_timestamps` sends both timestamps unchanged if you give both, for example for a weigh-in while travelling. With no timestamp, blood pressure and the weigh-in tools use the current time in the same zone. `get_device_last_used` reports an offset and uses this zone if set, otherwise the server's zone.
 - `GARMIN_FIT_CONFIG`: Path to the persisted download-directory config file (default: `~/.garminconnect_fit_config.json`).
 
 File-based secrets are useful in certain environments, such as inside a Docker container. Note that you cannot set both `GARMIN_EMAIL` and `GARMIN_EMAIL_FILE`, similarly you cannot set both `GARMIN_PASSWORD` and `GARMIN_PASSWORD_FILE`.
 
-`add_body_composition` sends an explicit UTC offset, so the result does not depend on the host's time zone. A local timestamp without an offset during a rollback is interpreted as the first occurrence in `GARMIN_TZ`; supply an explicit offset to select the intended occurrence.
+`add_body_composition` sends an explicit UTC offset, so the result does not depend on the host's time zone as long as `GARMIN_TZ` is set or the Garmin profile can be read. A local timestamp without an offset during a rollback is interpreted as the first occurrence in that zone; supply an explicit offset to select the intended occurrence.
 
 `create_manual_activity` reads its start time in `time_zone` if you pass it, otherwise in `GARMIN_TZ` or your Garmin profile's time zone; if none of these is available, it asks for one instead of guessing. `get_ecg_recordings`, `get_stats_range`, `get_energy_balance` and `get_recovery_time_remaining` determine today's date in `GARMIN_TZ`, or in the profile's zone when it is not set (or the server's zone if the profile can't be read).
 
