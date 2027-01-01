@@ -25,10 +25,10 @@ Garmin's API is accessed via the awesome [python-garminconnect](https://github.c
 
 ### Tool Coverage
 
-This MCP server registers **187 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
+This MCP server registers **190 tools** across 18 functional modules using [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) (v0.3.22):
 
 - ✅ Activity Management (24 tools) - includes write tools for type, description, event type, perceived effort, feel, pool-swim length count, and exercise sets
-- ✅ Health & Wellness (34 tools) - includes custom lightweight summary tools and a compact lifestyle log over a date range
+- ✅ Health & Wellness (37 tools) - includes custom lightweight summary tools, a compact lifestyle log over a date range, and logging lifestyle behaviors
 - ✅ Training & Performance (20 tools) - includes CTL/ATL/TSB, HRV, VO2 max, respiration trends, and power zones / FTP updates
 - ✅ Workouts (22 tools) - includes editing, copying, rescheduling and validating workouts, and scheduling Garmin's training plans
 - ✅ Devices (7 tools) - includes sending a workout to a device
@@ -190,7 +190,7 @@ If you need any of these endpoints, please [open an issue](https://github.com/Ta
 
 ## Tool Filtering
 
-This server registers 187 tools by default, which is a lot of context for an
+This server registers 190 tools by default, which is a lot of context for an
 LLM to carry in every session. You can expose only the tools you need with
 three optional environment variables:
 
