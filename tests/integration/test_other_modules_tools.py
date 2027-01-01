@@ -841,8 +841,8 @@ async def test_add_body_composition_tool(app_with_data_management, mock_garmin_c
         {"date": "2024-01-15", "weight": 70.0, "percent_fat": 15.0}
     )
     assert result is not None
-    # A date alone represents noon UTC when GARMIN_TZ is not set, sent with
-    # its offset so garminconnect never reinterprets it in another zone.
+    # A date alone is noon in the profile's zone (UTC in the mock) when
+    # GARMIN_TZ is not set, sent with its offset.
     mock_garmin_client.add_body_composition.assert_called_once_with(
         datetime(2024, 1, 15, 12, tzinfo=timezone.utc).isoformat(timespec="seconds"),
         weight=70.0,
