@@ -204,6 +204,30 @@ def _find_custom_food(food_id: str, food_name: str) -> Optional[dict]:
     return None
 
 
+# nutritionContents fields that are written as strings, like create_custom_food.
+_SERVING_NUMBER_FIELDS = (
+    "numberOfUnits", "calories", "carbs", "protein", "fat", "fiber", "sugar",
+    "saturatedFat", "sodium", "cholesterol", "potassium", "transFat",
+    "calcium", "iron", "vitaminD",
+)
+
+
+def _writable_serving(serving: dict) -> dict:
+    """Copy a stored serving for a full-replace PUT.
+
+    Garmin returns the known numbers as JSON numbers but is sent strings.
+    Fields this module does not know are passed back exactly as stored.
+    """
+    result = deepcopy(serving)
+    for key in _SERVING_NUMBER_FIELDS:
+        value = result.get(key)
+        if value is None:
+            result.pop(key, None)
+        elif isinstance(value, (int, float)):
+            result[key] = _num_to_str(value)
+    return result
+
+
 def _find_custom_food_by_name(food_name: str) -> Optional[dict]:
     """Find an exact name across substring-search pages before creating a food.
 
@@ -814,12 +838,11 @@ def register_tools(app):
         before writing so that omitted optional fields (brand, carbs, protein,
         fat, micros, etc.) preserve their existing values rather than being
         cleared. Only the fields you explicitly pass are changed; everything
-        else is carried forward from the current record.
+        else is carried forward from the current record, including the food's
+        other servings. The serving_id must be one of the food's servings.
 
-        Garmin replaces the whole record on update. If the current record
-        cannot be read, the update is refused unless serving_unit and
-        number_of_units are given; the call then replaces the record in full,
-        and any brand or nutrient you omit is cleared.
+        Garmin replaces the whole record on update, so the update is refused
+        if the current record cannot be read.
 
         Only future logs see the change. Each food-log entry stores its own
         copy of the food's nutrition from when it was logged, so entries
@@ -861,28 +884,21 @@ def register_tools(app):
         try:
             validate_id(food_id, "food_id")
             validate_id(serving_id, "serving_id")
-            # Fetch current record so omitted fields are preserved (not wiped).
+            # The PUT is a full replace, and this tool cannot express every
+            # field of a food, so never write without the stored record.
+            advice = "Nothing was changed. Check the food_id with get_custom_foods."
             try:
                 existing = _find_custom_food(food_id, food_name)
-            except Exception:
-                existing = None
-            if existing is None and (serving_unit is None or number_of_units is None):
-                # The PUT is a full replace: writing without the stored record
-                # would silently wipe the brand, nutrients and serving size.
-                return (
-                    f"Error updating custom food: could not read the current record "
-                    f"for food_id {food_id}, so omitted fields cannot be preserved. "
-                    "Check the food_id with get_custom_foods, or pass serving_unit "
-                    "and number_of_units (plus every nutrient and brand to keep) to "
-                    "replace the record in full."
+            except Exception as e:
+                raise LookupError(
+                    f"could not read the current record for food_id {food_id} "
+                    f"({e}), so its other fields cannot be preserved. {advice}"
+                ) from e
+            if existing is None:
+                raise LookupError(
+                    f"could not read the current record for food_id {food_id} "
+                    f"(not found), so its other fields cannot be preserved. {advice}"
                 )
-            existing_nutrition: dict = (
-                ((existing or {}).get("nutritionContents") or [{}])[0] or {}
-            )
-            existing_brand: Optional[str] = (
-                (existing or {}).get("foodMetaData") or {}
-            ).get("brandName")
-
             # API field name → optional param value (None means "not supplied by caller")
             optional_updates = {
                 "carbs": carbs,
@@ -899,48 +915,59 @@ def register_tools(app):
                 "iron": iron,
                 "vitaminD": vitamin_d,
             }
-            # Effective serving basis: caller-supplied wins, else preserve existing,
-            # else fall back to the create-time defaults (stored record lacks them).
-            effective_serving_unit = serving_unit
-            if effective_serving_unit is None:
-                effective_serving_unit = existing_nutrition.get("servingUnit", "G")
-            effective_number_of_units = number_of_units
-            if effective_number_of_units is None:
-                effective_number_of_units = existing_nutrition.get("numberOfUnits", 100)
+            # Start from the whole stored record and change only what was asked:
+            # whatever is missing from the PUT is lost, including the food's
+            # other servings and nutrients this tool has no parameter for.
+            payload: dict = deepcopy(existing)
+            servings = [
+                _writable_serving(s) if isinstance(s, dict) else s
+                for s in payload.get("nutritionContents") or []
+            ]
+            nutrition = next(
+                (
+                    s for s in servings
+                    if isinstance(s, dict) and str(s.get("servingId")) == serving_id
+                ),
+                None,
+            )
+            if nutrition is None:
+                known = [
+                    str(s["servingId"]) for s in servings
+                    if isinstance(s, dict) and s.get("servingId") is not None
+                ]
+                raise ValueError(
+                    f"food_id {food_id} has no serving with serving_id {serving_id} "
+                    f"(its servings: {', '.join(known) or 'none'}). "
+                    "Use get_custom_foods to find the serving to update."
+                )
 
-            nutrition: dict = {
-                "servingId": serving_id,
-                "servingUnit": effective_serving_unit,
-                "numberOfUnits": _num_to_str(effective_number_of_units),
-                "calories": _num_to_str(calories),
-            }
-            # Carry forward existing optional fields, then overlay caller-supplied values.
-            preserved_keys = set(optional_updates.keys())
-            for key, existing_val in existing_nutrition.items():
-                if key in preserved_keys and existing_val is not None:
-                    nutrition[key] = _num_to_str(existing_val)
+            nutrition["calories"] = _num_to_str(calories)
+            if serving_unit is not None:
+                nutrition["servingUnit"] = serving_unit
+            if number_of_units is not None:
+                nutrition["numberOfUnits"] = _num_to_str(number_of_units)
             for key, value in optional_updates.items():
                 if value is not None:
                     nutrition[key] = _num_to_str(value)
 
-            # Effective brand: caller-supplied wins, else preserve existing, else omit.
-            effective_brand = brand_name if brand_name is not None else existing_brand
+            food_meta: dict = payload.get("foodMetaData") or {}
+            food_meta["foodId"] = food_id
+            food_meta["foodName"] = food_name
+            if brand_name is not None:
+                food_meta["brandName"] = brand_name
+            elif food_meta.get("brandName") is None:
+                food_meta.pop("brandName", None)
+            for key, default in (
+                ("foodType", "GENERIC"),
+                ("source", "GARMIN"),
+                ("regionCode", "US"),
+                ("languageCode", "en"),
+            ):
+                if food_meta.get(key) is None:
+                    food_meta[key] = default
 
-            food_meta: dict = {
-                "foodId": food_id,
-                "foodName": food_name,
-                "foodType": "GENERIC",
-                "source": "GARMIN",
-                "regionCode": "US",
-                "languageCode": "en",
-            }
-            if effective_brand is not None:
-                food_meta["brandName"] = effective_brand
-
-            payload = {
-                "foodMetaData": food_meta,
-                "nutritionContents": [nutrition],
-            }
+            payload["foodMetaData"] = food_meta
+            payload["nutritionContents"] = servings
             url = "/nutrition-service/customFood"
             tracker.sending()
             resp = garmin_client.client.put(
