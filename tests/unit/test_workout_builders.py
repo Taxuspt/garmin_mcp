@@ -299,7 +299,7 @@ def test_strength_single_set_stays_flat():
     assert len(steps) == 3
     assert [s["type"] for s in steps] == ["ExecutableStepDTO"] * 3
     assert steps[0]["exerciseName"] == "Plank Hold"
-    assert steps[1]["stepType"]["stepTypeKey"] == "recovery"
+    assert steps[1]["stepType"] == {"stepTypeId": 5, "stepTypeKey": "rest"}
 
 
 def test_strength_multi_set_repeat_group_shape():
@@ -318,7 +318,7 @@ def test_strength_multi_set_repeat_group_shape():
     assert work["endCondition"]["conditionTypeKey"] == "reps"
     assert work["endConditionValue"] == 8.0
     assert "4 sets x 8 reps" in work["description"]
-    assert rest["stepType"]["stepTypeKey"] == "recovery"
+    assert rest["stepType"] == {"stepTypeId": 5, "stepTypeKey": "rest"}
     assert rest["endConditionValue"] == 90.0
 
 
@@ -336,10 +336,10 @@ def test_strength_single_set_identical_exercises_keep_middle_rest():
     # match the last one and lose its rest step.
     assert len(steps) == 3
     assert [s["type"] for s in steps] == ["ExecutableStepDTO"] * 3
-    assert steps[1]["stepType"]["stepTypeKey"] == "recovery"
+    assert steps[1]["stepType"] == {"stepTypeId": 5, "stepTypeKey": "rest"}
 
 
-def test_strength_multi_set_without_rest_has_no_recovery_step():
+def test_strength_multi_set_without_rest_has_no_rest_step():
     result = build_strength_json(
         name="No rest",
         exercises=[{"name": "Push Up", "sets": 3, "reps": 12, "rest_seconds": 0}],
@@ -360,7 +360,7 @@ def test_strength_multi_set_without_rest_has_no_recovery_step():
 
 
 def _work_steps(result):
-    """Only the exercise steps; rest steps are recovery steps and carry no category.
+    """Only the exercise steps; rest steps carry no category.
 
     Multi-set exercises nest their work step inside a RepeatGroupDTO, so look
     through repeat groups as well as at top-level steps.

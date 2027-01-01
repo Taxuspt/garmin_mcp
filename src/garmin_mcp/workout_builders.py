@@ -491,7 +491,7 @@ def build_strength_json(
                 group_steps.append({
                     "type": "ExecutableStepDTO",
                     "stepOrder": step_order + 2,
-                    "stepType": {"stepTypeId": 4, "stepTypeKey": "recovery"},
+                    "stepType": {"stepTypeId": 5, "stepTypeKey": "rest"},
                     "description": f"Rest {rest_seconds}s",
                     "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
                     "endConditionValue": float(rest_seconds),
@@ -522,7 +522,7 @@ def build_strength_json(
             steps.append({
                 "type": "ExecutableStepDTO",
                 "stepOrder": step_order,
-                "stepType": {"stepTypeId": 4, "stepTypeKey": "recovery"},
+                "stepType": {"stepTypeId": 5, "stepTypeKey": "rest"},
                 "description": f"Rest {rest_seconds}s",
                 "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
                 "endConditionValue": float(rest_seconds),
