@@ -10,6 +10,7 @@ Tests tools from:
 - womens_health (3 tools)
 Total: 26 tools. Recent activity listing is tested with activity_management.
 """
+import datetime as dt
 import json
 import logging
 import requests
@@ -469,7 +470,11 @@ async def test_add_weigh_in_tool(app_with_weight, mock_garmin_client):
         {"weight": 70.5, "unit_key": "kg"}
     )
     assert result is not None
-    mock_garmin_client.add_weigh_in.assert_called_once_with(weight=70.5, unitKey="kg")
+    kwargs = mock_garmin_client.add_weigh_in.call_args.kwargs
+    assert kwargs["weight"] == 70.5
+    assert kwargs["unitKey"] == "kg"
+    # Defaults to now, offset-aware, so garminconnect doesn't read it in the host's zone.
+    assert dt.datetime.fromisoformat(kwargs["timestamp"]).tzinfo is not None
 
 
 @pytest.mark.asyncio
@@ -489,9 +494,8 @@ async def test_add_weigh_in_with_timestamps_tool(app_with_weight, mock_garmin_cl
 async def test_add_weigh_in_with_timestamps_keeps_given_local_timestamp(
     app_with_weight, mock_garmin_client
 ):
-    """A caller-supplied date_timestamp is passed through, not replaced with
-    "now" just because gmt_timestamp was omitted -- garminconnect derives the
-    GMT timestamp itself."""
+    """A caller-supplied date_timestamp keeps its wall time, not replaced with
+    "now" just because gmt_timestamp was omitted, and gets the profile's zone."""
     mock_garmin_client.add_weigh_in_with_timestamps.return_value = {}
     result = await app_with_weight.call_tool(
         "add_weigh_in_with_timestamps",
@@ -499,12 +503,12 @@ async def test_add_weigh_in_with_timestamps_keeps_given_local_timestamp(
     )
     data = json.loads(result[0][0].text)
     assert data["status"] == "success"
-    assert data["timestamp_local"] == "2024-01-15T07:30:00"
+    assert data["timestamp_local"] == "2024-01-15T07:30:00+00:00"
     mock_garmin_client.add_weigh_in_with_timestamps.assert_called_once_with(
         weight=70.5,
         unitKey="kg",
-        dateTimestamp="2024-01-15T07:30:00",
-        gmtTimestamp="",
+        dateTimestamp="2024-01-15T07:30:00+00:00",
+        gmtTimestamp="2024-01-15T07:30:00+00:00",
     )
 
 
@@ -837,8 +841,8 @@ async def test_add_body_composition_tool(app_with_data_management, mock_garmin_c
         {"date": "2024-01-15", "weight": 70.0, "percent_fat": 15.0}
     )
     assert result is not None
-    # A date alone represents noon UTC when GARMIN_TZ is not set, sent with
-    # its offset so garminconnect never reinterprets it in another zone.
+    # A date alone is noon in the profile's zone (UTC in the mock) when
+    # GARMIN_TZ is not set, sent with its offset.
     mock_garmin_client.add_body_composition.assert_called_once_with(
         datetime(2024, 1, 15, 12, tzinfo=timezone.utc).isoformat(timespec="seconds"),
         weight=70.0,

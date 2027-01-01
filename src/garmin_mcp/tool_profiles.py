@@ -1,6 +1,6 @@
 """Built-in tool profiles for GARMIN_TOOL_PROFILE.
 
-The server registers 188 tools. A profile narrows that to one area so an LLM
+The server registers 193 tools. A profile narrows that to one area so an LLM
 client carries less context, without the user having to list tool names in
 GARMIN_ENABLED_TOOLS. Each profile is a set of registered tool names; a unit
 test checks every name here against the tools the modules actually register,
@@ -54,8 +54,11 @@ HEALTH_TOOLS = CORE_TOOLS | frozenset(
         "get_heart_rates",
         "get_heart_rates_summary",
         "get_hydration_data",
+        "clear_lifestyle_behavior_log",
+        "get_lifestyle_behaviors",
         "get_lifestyle_logging_data",
         "get_lifestyle_logging_range",
+        "log_lifestyle_behavior",
         "get_morning_training_readiness",
         "get_recovery_time_remaining",
         "get_respiration_data",
@@ -85,6 +88,7 @@ HEALTH_TOOLS = CORE_TOOLS | frozenset(
         # data_management
         "add_body_composition",
         "add_hydration_data",
+        "delete_blood_pressure",
         "set_blood_pressure",
         # womens_health
         "get_menstrual_calendar_data",
@@ -133,6 +137,7 @@ ACTIVITIES_TOOLS = CORE_TOOLS | frozenset(
         "set_activity_name",
         "set_activity_type",
         "set_perceived_effort",
+        "set_pool_swim_length_count",
         # activity_analysis
         "download_activity_file",
         "get_activity_fit_data",
@@ -172,6 +177,7 @@ WORKOUTS_TOOLS = CORE_TOOLS | frozenset(
         "schedule_training_plan",
         "search_training_plans",
         "update_workout",
+        "reschedule_workout",
         "get_workout_by_id",
         "get_workouts",
         "schedule_workout",
