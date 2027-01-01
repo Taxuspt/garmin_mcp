@@ -94,11 +94,11 @@ async def test_get_course_details_success(app_with_courses, mock_garmin_client):
         "distanceInMeters": 45000.0,
         "elevationGainInMeters": 350.0,
         "elevationLossInMeters": 300.0,
-        "activityType": {"typeKey": "gravel_cycling"},
+        "activityTypePk": 143,
         "coursePoints": [
             {
                 "name": "Water Fountain",
-                "pointType": "WATER",
+                "coursePointType": "WATER",
                 "lat": 52.2,
                 "lon": 21.0,
                 "distance": 12000.0,
@@ -118,6 +118,7 @@ async def test_get_course_details_success(app_with_courses, mock_garmin_client):
     assert data["distance_m"] == 45000.0
     assert data["waypoints_count"] == 1
     assert data["waypoints"][0]["type"] == "WATER"
+    assert data["activity"] == "gravel_cycling"
     assert data["geo_points_count"] == 2
     mock_garmin_client.client.connectapi.assert_called_once_with("/course-service/course/777")
 
@@ -237,7 +238,7 @@ async def test_download_course_gpx_success(app_with_courses, mock_garmin_client,
             {"latitude": 46.2, "longitude": 8.2, "elevation": 1400.0},
         ],
         "coursePoints": [
-            {"name": "Summit Rest", "pointType": "SUMMIT", "lat": 46.2, "lon": 8.2}
+            {"name": "Summit Rest", "coursePointType": "SUMMIT", "lat": 46.2, "lon": 8.2}
         ],
     }
 
@@ -260,6 +261,7 @@ async def test_download_course_gpx_success(app_with_courses, mock_garmin_client,
     assert "<name>Mountain Pass</name>" in content
     assert "<wpt lat='46.2' lon='8.2'>" in content
     assert "<name>Summit Rest</name>" in content
+    assert "<type>SUMMIT</type>" in content
     assert "<trkpt lat='46.1' lon='8.1'><ele>1200.0</ele></trkpt>" in content
 
 
