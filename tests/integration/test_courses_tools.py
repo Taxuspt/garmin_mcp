@@ -6,15 +6,17 @@ delete_course, and set_course_privacy using FastMCP integration with a mocked
 Garmin client. No real Garmin account or network access is used.
 """
 import base64
+import copy
 import json
 import os
 import xml.etree.ElementTree as ET
 
 import pytest
+import requests
 from mcp.server.fastmcp import FastMCP
 
 from garmin_mcp import courses
-from garmin_mcp.courses import _build_course_payload, _haversine, _resolve_gpx_output_path
+from garmin_mcp.courses import _build_course_payload, _haversine, _resolve_gpx_output_path, _straight_legs
 
 
 @pytest.fixture
@@ -903,3 +905,585 @@ def test_resolve_gpx_output_path():
     # 3. Default path
     resolved_default = _resolve_gpx_output_path(123)
     assert resolved_default.endswith("courses/123.gpx") or "123.gpx" in resolved_default
+
+
+# --- create_course_from_waypoints / create_round_trip_course ---------------
+
+def _leg(*points):
+    return {"route": [[list(p) for p in points]], "routeMessages": []}
+
+
+def _elevations(*values):
+    def respond(*args, **kwargs):
+        return [[lat, lon, values[i]] for i, (lat, lon, _) in enumerate(kwargs["json"])]
+    return respond
+
+
+def _post_router(legs, elevations, saved):
+    """Answer the routing, elevation and save calls in the order they arrive."""
+    legs = list(legs)
+
+    def post(_service, path, **kwargs):
+        # garminconnect rejects a path with a query string, so match exactly.
+        if path == "/course-service/course/route/v2":
+            return legs.pop(0)
+        if path == "/course-service/course/elevation":
+            return _elevations(*elevations)(**kwargs)
+        if path == "/course-service/course":
+            return saved
+        raise AssertionError(f"unexpected POST {path}")
+
+    return post
+
+
+@pytest.mark.asyncio
+async def test_create_course_from_waypoints_routes_each_leg(app_with_courses, mock_garmin_client):
+    """Each leg is routed, legs are joined without repeating the shared point,
+    elevations are filled in and the course is saved."""
+    mock_garmin_client.client.post.side_effect = _post_router(
+        legs=[
+            _leg((54.0, 23.0), (54.001, 23.001), (54.002, 23.002)),
+            _leg((54.002, 23.002), (54.003, 23.003)),
+        ],
+        elevations=(10.0, 11.0, 12.0, 15.0),
+        saved={"courseId": 77, "courseName": "Old Town", "activityTypePk": 3},
+    )
+
+    result = await app_with_courses.call_tool(
+        "create_course_from_waypoints",
+        {
+            "waypoints": [[54.0, 23.0], {"lat": 54.002, "lon": 23.002}, [54.003, 23.003]],
+            "course_name": "Old Town",
+            "activity_type": "hiking",
+            "avoid_unpaved_roads": True,
+        },
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["status"] == "success"
+    assert data["course_id"] == 77
+
+    calls = mock_garmin_client.client.post.call_args_list
+    route_calls = [c for c in calls if c.args[1].startswith("/course-service/course/route/v2")]
+    assert len(route_calls) == 2
+    assert route_calls[0].kwargs["params"] == {
+        "routeType": "POPULARITY",
+        "courseType": "HIKING",
+        "avoidUnpavedRoads": "true",
+    }
+    assert route_calls[1].kwargs["json"]["startLat"] == 54.002
+
+    payload = calls[-1].kwargs["json"]
+    assert payload["courseName"] == "Old Town"
+    assert payload["activityTypePk"] == 3
+    assert [p["elevation"] for p in payload["geoPoints"]] == [10.0, 11.0, 12.0, 15.0]
+    assert payload["elevationGainMeter"] == 5.0
+    assert payload["elevationLossMeter"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_create_course_from_waypoints_preview_does_not_save(app_with_courses, mock_garmin_client):
+    """save=false reports distance and climb and creates nothing."""
+    mock_garmin_client.client.post.side_effect = _post_router(
+        legs=[_leg((54.0, 23.0), (54.01, 23.0))],
+        elevations=(10.0, 14.0),
+        saved=None,
+    )
+
+    result = await app_with_courses.call_tool(
+        "create_course_from_waypoints",
+        {"waypoints": [[54.0, 23.0], [54.01, 23.0]], "course_name": "Test", "save": False},
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["status"] == "preview"
+    assert 1100 < data["distance_m"] < 1120
+    assert data["elevation_gain_m"] == 4.0
+    paths = [c.args[1] for c in mock_garmin_client.client.post.call_args_list]
+    assert "/course-service/course" not in paths
+
+
+@pytest.mark.asyncio
+async def test_create_course_from_waypoints_freehand_follows_the_ground(
+    app_with_courses, mock_garmin_client
+):
+    """Straight legs are sampled, so a ridge between two villages is climbed."""
+    saved = {}
+
+    def post(_service, path, **kwargs):
+        if path == "/course-service/course/elevation":
+            # A 1400 m ridge at latitude 46.05 between two places at 600 m.
+            return [[a, b, 600 + 800 * (1 - abs(a - 46.05) / 0.05)] for a, b, _ in kwargs["json"]]
+        assert path == "/course-service/course"
+        saved.update(kwargs["json"])
+        return {"courseId": 5}
+
+    mock_garmin_client.client.post.side_effect = post
+
+    await app_with_courses.call_tool(
+        "create_course_from_waypoints",
+        {
+            "waypoints": [
+                [46.0, 8.0],
+                {"latitude": 46.05, "longitude": 8.0, "name": "Ridge"},
+                [46.1, 8.0],
+            ],
+            "course_name": "Straight",
+            "route_type": "freehand",
+        },
+    )
+
+    assert saved["elevationGainMeter"] == pytest.approx(800, abs=1)
+    assert saved["elevationLossMeter"] == pytest.approx(800, abs=1)
+    assert [(p["latitude"], p["longitude"]) for p in saved["geoPoints"]][::len(saved["geoPoints"]) - 1] == [
+        (46.0, 8.0), (46.1, 8.0)
+    ]
+    assert saved["coursePoints"][0]["distance"] == pytest.approx(saved["distanceMeter"] / 2, abs=1)
+    assert saved["coursePoints"][0]["elevation"] == pytest.approx(1400)
+
+
+def test_straight_legs_limits_points_and_crosses_the_date_line():
+    far = [{"latitude": 0.0, "longitude": 170.0}, {"latitude": 0.0, "longitude": -170.0}]
+
+    points, stop_indexes = _straight_legs(far)
+
+    assert len(points) <= 2002
+    assert stop_indexes == [0, len(points) - 1]
+    assert all(abs(p["longitude"]) >= 170 - 1e-9 for p in points)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args,message",
+    [
+        ({"waypoints": [[95.0, 23.0], [54.0, 23.0]]}, "out of range"),
+        ({"waypoints": [[54.0, 23.0], [54.1, 23.1]], "route_type": "scenic"}, "unknown route_type"),
+        ({"waypoints": [[54.0, 23.0], [54.1, 23.1]], "route_type": "free_flow"}, "only available for cycling"),
+        ({"waypoints": [[54.0, 23.0], [54.1, 23.1]], "activity_type": "swimming"}, "unknown activity_type"),
+    ],
+)
+async def test_create_course_from_waypoints_rejects_bad_input(
+    app_with_courses, mock_garmin_client, args, message
+):
+    result = await app_with_courses.call_tool(
+        "create_course_from_waypoints", {"course_name": "X", **args}
+    )
+
+    assert message in _result_text(result)
+    mock_garmin_client.client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args,message",
+    [
+        ({"waypoints": [[54.0, 23.0]]}, "at least 2 items"),
+        ({"waypoints": [[54.0, 23.0]] * 26}, "at most 25 items"),
+        ({"waypoints": [[54.0, 23.0], {"lat": 54.1, "lon": 23.1, "name": "Pažaislio vienuolynas"}]}, "at most 15 characters"),
+        ({"waypoints": [[54.0, 23.0], {"lat": 54.1, "lon": 23.1, "name": "X", "note": "n" * 251}]}, "at most 250 characters"),
+        ({"waypoints": [[54.0, 23.0], {"lat": 54.1, "lon": 23.1, "name": "X", "type": "CASTLE"}]}, "Input should be"),
+        ({"waypoints": [[54.0, 23.0], {"lat": 54.1, "lon": 23.1, "name": "X", "rest": 5}]}, "Extra inputs are not permitted"),
+        ({"waypoints": [[54.0, 23.0], [54.1, 23.1]], "course_name": "n" * 129}, "at most 128 characters"),
+        ({"waypoints": [[54.0, 23.0], [54.1, 23.1]], "description": "d" * 513}, "at most 512 characters"),
+    ],
+)
+async def test_create_course_from_waypoints_schema_limits(
+    app_with_courses, mock_garmin_client, args, message
+):
+    """Limits are in the input schema, so clients see them and the server enforces them."""
+    with pytest.raises(Exception, match=message):
+        await app_with_courses.call_tool("create_course_from_waypoints", {"course_name": "X", **args})
+    mock_garmin_client.client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_course_from_waypoints_no_route(app_with_courses, mock_garmin_client):
+    mock_garmin_client.client.post.side_effect = _post_router(
+        legs=[{"route": []}], elevations=(), saved=None
+    )
+
+    result = await app_with_courses.call_tool(
+        "create_course_from_waypoints",
+        {"waypoints": [[54.0, 23.0], [54.1, 23.1]], "course_name": "X"},
+    )
+
+    assert "Garmin found no route" in _result_text(result)
+
+
+@pytest.mark.asyncio
+async def test_create_course_from_waypoints_fills_missing_elevation(
+    app_with_courses, mock_garmin_client
+):
+    """A gap is filled from its neighbours instead of being saved as 0 m."""
+    mock_garmin_client.client.post.side_effect = _post_router(
+        legs=[_leg(*[(46.0 + i / 100, 8.0) for i in range(6)])],
+        elevations=(None, 1500.0, None, None, 1530.0, None),
+        saved={"courseId": 5},
+    )
+
+    result = await app_with_courses.call_tool(
+        "create_course_from_waypoints",
+        {"waypoints": [[46.0, 8.0], [46.05, 8.0]], "course_name": "X"},
+    )
+
+    payload = mock_garmin_client.client.post.call_args_list[-1].kwargs["json"]
+    elevations = [p["elevation"] for p in payload["geoPoints"]]
+    assert elevations == pytest.approx([1500.0, 1500.0, 1510.0, 1520.0, 1530.0, 1530.0], abs=0.01)
+    assert payload["elevationGainMeter"] == 30.0
+    data = json.loads(_result_text(result))
+    assert "no elevation for 4 of 6 points" in data["warning"]
+
+
+@pytest.mark.asyncio
+async def test_create_course_from_waypoints_refuses_without_any_elevation(
+    app_with_courses, mock_garmin_client
+):
+    mock_garmin_client.client.post.side_effect = _post_router(
+        legs=[_leg((54.0, 23.0), (54.01, 23.0))], elevations=(None, None), saved={"courseId": 5}
+    )
+
+    result = await app_with_courses.call_tool(
+        "create_course_from_waypoints",
+        {"waypoints": [[54.0, 23.0], [54.01, 23.0]], "course_name": "X"},
+    )
+
+    data = json.loads(_result_text(result))
+    assert "no elevation for this route" in data["message"]
+    assert data["write_committed"] is False
+    paths = [c.args[1] for c in mock_garmin_client.client.post.call_args_list]
+    assert "/course-service/course" not in paths
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing_path, committed", [
+    ("/course-service/course/route/v2", False),
+    ("/course-service/course", "unknown"),
+])
+async def test_create_course_from_waypoints_says_whether_it_may_be_saved(
+    app_with_courses, mock_garmin_client, failing_path, committed
+):
+    """Only a failed save can have created the course; routing writes nothing."""
+    answer = _post_router(
+        legs=[_leg((54.0, 23.0), (54.01, 23.0))], elevations=(1.0, 2.0), saved=None
+    )
+
+    def post(service, path, **kwargs):
+        if path == failing_path:
+            raise requests.exceptions.ReadTimeout("timed out")
+        return answer(service, path, **kwargs)
+
+    mock_garmin_client.client.post.side_effect = post
+
+    result = await app_with_courses.call_tool(
+        "create_course_from_waypoints",
+        {"waypoints": [[54.0, 23.0], [54.01, 23.0]], "course_name": "X"},
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["write_committed"] == committed
+    if committed == "unknown":
+        assert "get_courses" in data["hint"]
+
+
+_LOOPS = {
+    "roundTripRouteCourses": [
+        {
+            "distanceMeter": 4501.3,
+            "elevationGainMeter": 84.6,
+            "elevationLossMeter": 84.0,
+            "geoPoints": [
+                {"latitude": 54.0, "longitude": 23.0, "elevation": 30.0, "distance": 0.0},
+                {"latitude": 54.01, "longitude": 23.01, "elevation": 40.0, "distance": 1.0},
+                {"latitude": 54.0, "longitude": 23.0, "elevation": 30.0, "distance": 2.0},
+            ],
+        },
+        {
+            "distanceMeter": 4687.0,
+            "elevationGainMeter": 120.6,
+            "elevationLossMeter": 120.0,
+            "geoPoints": [
+                {"latitude": 54.0, "longitude": 23.0, "elevation": 30.0},
+                {"latitude": 53.99, "longitude": 22.99, "elevation": 25.0},
+                {"latitude": 54.0, "longitude": 23.0, "elevation": 30.0},
+            ],
+        },
+    ]
+}
+
+
+@pytest.mark.asyncio
+async def test_create_round_trip_course_preview(app_with_courses, mock_garmin_client):
+    """save=false lists Garmin's loops with the resolved direction."""
+    mock_garmin_client.client.connectapi.return_value = _LOOPS
+
+    result = await app_with_courses.call_tool(
+        "create_round_trip_course",
+        {
+            "start_latitude": 54.0,
+            "start_longitude": 23.0,
+            "distance_km": 5,
+            "course_name": "Loop",
+            "direction": "tailwind",
+            "activity_type": "road_biking",
+            "route_type": "free_flow",
+            "save": False,
+        },
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["status"] == "preview"
+    assert data["direction"] == "tailwind"
+    assert [a["distance_m"] for a in data["alternatives"]] == [4501.3, 4687.0]
+    call = mock_garmin_client.client.connectapi.call_args
+    assert call.args == ("/course-service/course/roundTripRoutes/multiple",)
+    params = call.kwargs["params"]
+    assert params["distance"] == 5000
+    assert params["direction"] == "TAILWIND"
+    assert params["courseType"] == "ROAD_CYCLING"
+    assert params["routeType"] == "FREE_FLOW"
+    mock_garmin_client.client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_round_trip_course_saves_chosen_alternative(app_with_courses, mock_garmin_client):
+    mock_garmin_client.client.connectapi.return_value = _LOOPS
+    mock_garmin_client.client.post.return_value = {"courseId": 9, "courseName": "Loop"}
+
+    result = await app_with_courses.call_tool(
+        "create_round_trip_course",
+        {
+            "start_latitude": 54.0,
+            "start_longitude": 23.0,
+            "distance_km": 5,
+            "course_name": "Loop",
+            "direction": "random",
+            "alternative": 2,
+        },
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["course_id"] == 9
+    assert data["direction"] in ("north", "south", "east", "west")
+    payload = mock_garmin_client.client.post.call_args.kwargs["json"]
+    assert [p["latitude"] for p in payload["geoPoints"]] == [54.0, 53.99, 54.0]
+    assert payload["elevationGainMeter"] == 120.6
+    assert payload["elevationLossMeter"] == 120.0
+    assert payload["activityTypePk"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args,message",
+    [
+        ({"route_type": "most_direct"}, "for a round trip"),
+        ({"direction": "up"}, "unknown direction"),
+        ({"distance_km": 0}, "distance_km must be between"),
+        ({"route_type": "free_flow"}, "only available for cycling"),
+        ({"start_latitude": 100}, "out of range"),
+    ],
+)
+async def test_create_round_trip_course_rejects_bad_input(
+    app_with_courses, mock_garmin_client, args, message
+):
+    base = {"start_latitude": 54.0, "start_longitude": 23.0, "distance_km": 5, "course_name": "X"}
+    result = await app_with_courses.call_tool("create_round_trip_course", {**base, **args})
+
+    assert message in _result_text(result)
+    mock_garmin_client.client.connectapi.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_round_trip_course_fills_missing_elevation(app_with_courses, mock_garmin_client):
+    loop = copy.deepcopy(_LOOPS["roundTripRouteCourses"][0])
+    loop["geoPoints"][1]["elevation"] = None
+    mock_garmin_client.client.connectapi.return_value = {"roundTripRouteCourses": [loop]}
+    mock_garmin_client.client.post.return_value = {"courseId": 9}
+
+    result = await app_with_courses.call_tool(
+        "create_round_trip_course",
+        {"start_latitude": 54.0, "start_longitude": 23.0, "distance_km": 5, "course_name": "X"},
+    )
+
+    payload = mock_garmin_client.client.post.call_args.kwargs["json"]
+    assert [p["elevation"] for p in payload["geoPoints"]] == [30.0, 30.0, 30.0]
+    assert "no elevation for 1 of 3 points" in json.loads(_result_text(result))["warning"]
+
+
+@pytest.mark.asyncio
+async def test_create_round_trip_course_unclear_save(app_with_courses, mock_garmin_client):
+    mock_garmin_client.client.connectapi.return_value = _LOOPS
+    mock_garmin_client.client.post.side_effect = requests.exceptions.ReadTimeout("timed out")
+
+    result = await app_with_courses.call_tool(
+        "create_round_trip_course",
+        {"start_latitude": 54.0, "start_longitude": 23.0, "distance_km": 5, "course_name": "X"},
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["write_committed"] == "unknown"
+    assert "get_courses" in data["hint"]
+
+
+@pytest.mark.asyncio
+async def test_create_round_trip_course_alternative_out_of_range(app_with_courses, mock_garmin_client):
+    mock_garmin_client.client.connectapi.return_value = _LOOPS
+
+    result = await app_with_courses.call_tool(
+        "create_round_trip_course",
+        {"start_latitude": 54.0, "start_longitude": 23.0, "distance_km": 5, "course_name": "X", "alternative": 3},
+    )
+
+    assert "alternative must be between 1 and 2" in _result_text(result)
+    mock_garmin_client.client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "activity_type,course_type,type_id",
+    [("walking", "HIKING", 3), ("cycling", "ROAD_CYCLING", 10), ("other", "MIXED_SURFACE", 4)],
+)
+async def test_create_round_trip_course_activity_types(
+    app_with_courses, mock_garmin_client, activity_type, course_type, type_id
+):
+    """Each activity type routes with the Creator's profile and saves its course type."""
+    mock_garmin_client.client.connectapi.return_value = _LOOPS
+    mock_garmin_client.client.post.return_value = {"courseId": 9}
+
+    await app_with_courses.call_tool(
+        "create_round_trip_course",
+        {
+            "start_latitude": 54.0,
+            "start_longitude": 23.0,
+            "distance_km": 5,
+            "course_name": "Loop",
+            "activity_type": activity_type,
+            "direction": "north",
+        },
+    )
+
+    params = mock_garmin_client.client.connectapi.call_args.kwargs["params"]
+    assert params["courseType"] == course_type
+    assert mock_garmin_client.client.post.call_args.kwargs["json"]["activityTypePk"] == type_id
+
+
+# --- named waypoints become course points -----------------------------------
+
+@pytest.mark.asyncio
+async def test_create_course_from_waypoints_named_course_points(app_with_courses, mock_garmin_client):
+    """Named waypoints become course points at their distance along the route."""
+    mock_garmin_client.client.post.side_effect = _post_router(
+        legs=[
+            _leg((54.0, 23.0), (54.001, 23.0), (54.002, 23.0)),
+            _leg((54.002, 23.0), (54.003, 23.0)),
+        ],
+        elevations=(10.0, 11.0, 12.0, 13.0),
+        saved={"courseId": 8, "coursePoints": [{}, {}]},
+    )
+
+    result = await app_with_courses.call_tool(
+        "create_course_from_waypoints",
+        {
+            "waypoints": [
+                {"lat": 54.0, "lon": 23.0, "name": "Start"},
+                {"lat": 54.0021, "lon": 23.0001, "name": "Pažaislis", "type": "ATTRACTION", "note": "Pažaislio vienuolynas"},
+                [54.003, 23.0],
+            ],
+            "course_name": "POI walk",
+        },
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["course_points_count"] == 2
+    points = mock_garmin_client.client.post.call_args_list[-1].kwargs["json"]["coursePoints"]
+    assert [p["name"] for p in points] == ["Start", "Pažaislis"]
+    assert points[1]["coursePointType"] == "ATTRACTION"
+    assert points[1]["note"] == "Pažaislio vienuolynas"
+    assert points[1]["lat"] == 54.0021  # the stop's own position, not the snapped one
+    assert points[0]["distance"] == 0.0
+    assert 220 < points[1]["distance"] < 225  # end of the first leg
+    assert points[1]["elevation"] == 12.0
+    assert points[0]["coursePointType"] == "GENERIC"
+
+
+@pytest.mark.asyncio
+async def test_create_course_from_waypoints_preview_lists_course_points(app_with_courses, mock_garmin_client):
+    mock_garmin_client.client.post.side_effect = _post_router(
+        legs=[], elevations=[5.0] * 100, saved=None
+    )
+
+    result = await app_with_courses.call_tool(
+        "create_course_from_waypoints",
+        {
+            "waypoints": [[54.0, 23.0], {"lat": 54.01, "lon": 23.0, "name": "Water", "type": "WATER", "note": "Tap by the gate"}],
+            "course_name": "X",
+            "route_type": "freehand",
+            "save": False,
+        },
+    )
+
+    data = json.loads(_result_text(result))
+    assert data["course_points"] == [{"name": "Water", "type": "WATER", "distance_m": data["distance_m"]}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "waypoint,message",
+    [
+        ({"lat": 54.1, "lon": 23.1, "type": "WATER"}, "also needs a name"),
+        ({"lat": 54.1, "lon": 23.1, "note": "Gate"}, "also needs a name"),
+        ({"lat": 54.1, "lon": 23.1, "rest_minutes": 10}, "also needs a name"),
+    ],
+)
+async def test_create_course_from_waypoints_rejects_bad_course_points(
+    app_with_courses, mock_garmin_client, waypoint, message
+):
+    result = await app_with_courses.call_tool(
+        "create_course_from_waypoints",
+        {"waypoints": [[54.0, 23.0], waypoint], "course_name": "X"},
+    )
+
+    assert message in _result_text(result)
+    mock_garmin_client.client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_course_from_waypoints_rest_and_cutoff(app_with_courses, mock_garmin_client):
+    """rest_minutes and cutoff_minutes are stored as seconds on the course point."""
+    mock_garmin_client.client.post.side_effect = _post_router(
+        legs=[], elevations=[5.0] * 100, saved={"courseId": 3}
+    )
+
+    await app_with_courses.call_tool(
+        "create_course_from_waypoints",
+        {
+            "waypoints": [
+                [54.0, 23.0],
+                {"lat": 54.01, "lon": 23.0, "name": "Cafe", "type": "COFFEE_SHOP", "rest_minutes": 20, "cutoff_minutes": 90},
+            ],
+            "course_name": "X",
+            "route_type": "freehand",
+        },
+    )
+
+    point = mock_garmin_client.client.post.call_args_list[-1].kwargs["json"]["coursePoints"][0]
+    assert point["restDuration"] == 1200
+    assert point["cutoffDuration"] == 5400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra,message",
+    [
+        ({"name": "X", "rest_minutes": 0}, "greater than or equal to 1"),
+        ({"name": "X", "cutoff_minutes": 6000}, "less than or equal to 5999"),
+    ],
+)
+async def test_create_course_from_waypoints_duration_limits(
+    app_with_courses, mock_garmin_client, extra, message
+):
+    with pytest.raises(Exception, match=message):
+        await app_with_courses.call_tool(
+            "create_course_from_waypoints",
+            {"waypoints": [[54.0, 23.0], {"lat": 54.1, "lon": 23.1, **extra}], "course_name": "X"},
+        )
+    mock_garmin_client.client.post.assert_not_called()
