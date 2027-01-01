@@ -4,8 +4,10 @@ Integration tests for the ecg module MCP tools
 Response shapes mirror what ghs.garmin.com/ghs/ecg/v1/ecg returned for a
 live account with ECG App recordings; ids and values are made up.
 """
+import datetime
 import json
 from unittest.mock import call, create_autospec
+from zoneinfo import ZoneInfo
 
 import pytest
 from garminconnect import (
@@ -222,3 +224,18 @@ async def test_get_ecg_recordings_limits_range(app_with_ecg, ecg_client):
     ))
     assert text.startswith("No ECG recordings found")
     assert ecg_client.get_ecg_daily.call_count == 12
+
+
+async def test_end_date_defaults_to_the_users_today():
+    """26 hours apart, so at least one zone is on another date than the host."""
+    for name in ("Etc/GMT-14", "Etc/GMT+12"):
+        client = create_autospec(Garmin, instance=True)
+        client.now.side_effect = lambda: datetime.datetime.now(ZoneInfo(name))
+        client.get_ecg_daily.return_value = {"content": []}
+        ecg.configure(client)
+        app = ecg.register_tools(FastMCP("t"))
+        today = datetime.datetime.now(ZoneInfo(name)).date().isoformat()
+
+        await app.call_tool("get_ecg_recordings", {"start_date": today})
+
+        client.get_ecg_daily.assert_called_once_with(today, today)

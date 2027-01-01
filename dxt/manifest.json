@@ -92,6 +92,10 @@
       "description": "Add a new weight measurement with specific timestamps"
     },
     {
+      "name": "clear_lifestyle_behavior_log",
+      "description": "Set one lifestyle behavior back to \"not recorded\" for one day"
+    },
+    {
       "name": "copy_workout",
       "description": "Copy a workout in the library under a new name"
     },
@@ -448,6 +452,10 @@
       "description": "Get lactate threshold data"
     },
     {
+      "name": "get_lifestyle_behaviors",
+      "description": "List the lifestyle behaviors that can be logged, with their IDs"
+    },
+    {
       "name": "get_lifestyle_logging_data",
       "description": "Get lifestyle logging data for a specific date"
     },
@@ -666,6 +674,10 @@
     {
       "name": "log_food",
       "description": "Quick-add a food entry with macro values to the nutrition log"
+    },
+    {
+      "name": "log_lifestyle_behavior",
+      "description": "Record yes or no for one lifestyle behavior on one day"
     },
     {
       "name": "preview_cycling_workout",

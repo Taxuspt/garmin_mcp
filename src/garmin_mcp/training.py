@@ -7,15 +7,11 @@ import datetime
 import math
 import re
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
-from garminconnect import (
-    GarminConnectAuthenticationError,
-    GarminConnectConnectionError,
-    GarminConnectTooManyRequestsError,
-)
 
 from garmin_mcp.ids import validate_date
+from garmin_mcp.request_errors import should_stop
 from garmin_mcp.tool_deadline import ToolDeadlineExceeded, partial_range
-from .write_errors import WriteTracker
+from .write_errors import WriteTracker, _upstream
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -372,16 +368,11 @@ def _get_max_metrics_range(
 def _is_fatal_trend_error(exc: Exception) -> bool:
     """Stop endpoint fallbacks for authentication, rate limits, or outages.
 
-    garminconnect 0.3.2 wraps all HTTP statuses in connection errors, carrying
-    the status in the message rather than on a response object.
+    Unlike a batch of separate items, a trend asks one endpoint about one day
+    after another, so any server error counts as an outage.
     """
-    if isinstance(exc, (GarminConnectAuthenticationError, GarminConnectTooManyRequestsError)):
-        return True
-    match = re.search(r"\bAPI Error (\d{3})\b", str(exc))
-    status = int(match.group(1)) if match else None
-    if status is not None:
-        return status in (401, 429) or status >= 500
-    return isinstance(exc, GarminConnectConnectionError)
+    status, _ = _upstream(exc)
+    return should_stop(exc) or (status is not None and status >= 500)
 
 
 def _is_forbidden_error(exc: Exception) -> bool:

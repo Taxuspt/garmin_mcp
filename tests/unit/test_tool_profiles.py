@@ -6,7 +6,7 @@ import pytest
 from mcp.server.fastmcp import FastMCP
 
 import garmin_mcp
-from garmin_mcp import tool_profiles
+from garmin_mcp import calendar_events, tool_profiles, workout_builders, workouts
 from garmin_mcp.tool_profiles import TOOL_PROFILES, resolve_tool_profile
 from scripts.generate_dxt_tools import MODULES
 
@@ -36,6 +36,16 @@ def test_profiles_are_narrower_than_all_and_include_core():
         assert tool_profiles.CORE_TOOLS <= tools, name
         assert len(tools) < len(registered), name
         assert len(tools) > len(tool_profiles.CORE_TOOLS), name
+
+
+def test_workouts_profile_has_every_workout_and_calendar_tool():
+    """Regression: reschedule_workout was missing, so entries could not be moved."""
+    app = FastMCP("workout tools")
+    for module in (workouts, workout_builders, calendar_events):
+        module.register_tools(app)
+    registered = {tool.name for tool in asyncio.run(app.list_tools())}
+
+    assert registered <= TOOL_PROFILES["workouts"]
 
 
 def test_all_is_the_only_profile_selecting_everything():

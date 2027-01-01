@@ -5,6 +5,7 @@ import json
 import sys
 import datetime
 from garmin_mcp.ids import validate_date as _validate_date, validate_id
+from garmin_mcp.request_errors import NOT_ATTEMPTED, batch_summary, is_stop_status, should_stop
 from garmin_mcp.workout_analysis import analyze_workout
 from garmin_mcp.write_errors import WriteTracker
 from typing import Any, Dict, List, Literal, Optional, Union
@@ -476,6 +477,37 @@ def _curate_workout_summary(workout: dict) -> dict:
     return {k: v for k, v in summary.items() if v is not None}
 
 
+_ESTIMATE_FIELDS = ("estimatedDurationInSecs", "estimatedDistanceInMeters")
+
+
+def _step_lengths(container: dict) -> list:
+    """What a workout's (or segment's, or repeat's) total length depends on."""
+    lengths = []
+    for item in container.get("workoutSegments") or container.get("workoutSteps") or []:
+        condition = item.get("endCondition") or {}
+        lengths.append((
+            condition.get("conditionTypeId"),
+            item.get("endConditionValue"),
+            item.get("numberOfIterations"),
+            _step_lengths(item),
+        ))
+    return lengths
+
+
+def _drop_stale_estimates(workout_data: dict, current: dict) -> None:
+    """Drop estimates that describe the workout as it was before this edit.
+
+    Garmin stores the totals it is sent, and works them out itself only when
+    they are absent. It can't for steps that end on reps or a lap press, so an
+    estimate is kept if the lengths are unchanged or the caller set a new one.
+    """
+    if _step_lengths(workout_data) == _step_lengths(current):
+        return
+    for field in _ESTIMATE_FIELDS:
+        if workout_data.get(field) == current.get(field):
+            workout_data.pop(field, None)
+
+
 # garminconnect's get_workouts returns a single page (start=0, limit=100 by
 # default), so one call silently drops the rest of a larger library.
 _WORKOUTS_PAGE_SIZE = 100
@@ -515,7 +547,9 @@ def _workout_preview(client: Any, workout_id: int) -> Dict[str, Any]:
     workout = None
     try:
         workout = client.get_workout_by_id(workout_id)
-    except Exception:
+    except Exception as e:
+        if should_stop(e):
+            raise
         workout = None
 
     if isinstance(workout, dict) and workout:
@@ -535,7 +569,9 @@ def _workout_preview(client: Any, workout_id: int) -> Dict[str, Any]:
         return preview
     try:
         items = _get_all_workouts(client)
-    except Exception:
+    except Exception as e:
+        if should_stop(e):
+            raise
         return preview
 
     if not isinstance(items, list):
@@ -856,6 +892,10 @@ def _check_already_scheduled(
             ):
                 return True, None
     except Exception as e:
+        if should_stop(e):
+            # The scheduling request would most likely fail as well, or go
+            # through without the duplicate check.
+            raise
         error = str(e)
     if error is None:
         return False, None
@@ -1277,7 +1317,15 @@ def register_tools(app):
                       (name, sport type, segments, etc.) — same format as upload_workout.
         """
         results = []
+        stopped = False
         for workout_data in workouts:
+            if stopped:
+                results.append({
+                    "status": "not_attempted",
+                    "name": workout_data.get('workoutName'),
+                    "message": NOT_ATTEMPTED,
+                })
+                continue
             try:
                 _normalize_workout_steps(workout_data)
                 _validate_end_condition_steps(workout_data)
@@ -1299,15 +1347,9 @@ def register_tools(app):
                     "name": workout_data.get('workoutName'),
                     "message": f"Error uploading workout: {str(e)}"
                 })
+                stopped = should_stop(e)
 
-        total = len(results)
-        succeeded = sum(1 for r in results if r["status"] == "success")
-        return json.dumps({
-            "total": total,
-            "succeeded": succeeded,
-            "failed": total - succeeded,
-            "results": results
-        }, indent=2)
+        return json.dumps(batch_summary(results), indent=2)
 
     @app.tool()
     async def delete_workout(workout_id: int, confirm: bool = False) -> str:
@@ -1372,7 +1414,13 @@ def register_tools(app):
             workout_ids: List of workout IDs to delete (get IDs from get_workouts)
             confirm: Must be true to actually delete. Default false returns a preview.
         """
-        previews = [_workout_preview(garmin_client, workout_id) for workout_id in workout_ids]
+        try:
+            previews = [_workout_preview(garmin_client, workout_id) for workout_id in workout_ids]
+        except Exception as e:
+            return json.dumps({
+                "status": "failed",
+                "message": f"No workouts were deleted; could not look them up: {str(e)}",
+            }, indent=2)
         if not confirm:
             return json.dumps(
                 {
@@ -1388,7 +1436,15 @@ def register_tools(app):
             )
 
         results = []
+        stopped = False
         for workout_id, preview in zip(workout_ids, previews):
+            if stopped:
+                results.append({
+                    "status": "not_attempted",
+                    "workout_id": workout_id,
+                    "message": NOT_ATTEMPTED,
+                })
+                continue
             try:
                 # See note in delete_workout: high-level call avoids the
                 # garminconnect 0.3.2 dict-vs-Response trap.
@@ -1411,15 +1467,9 @@ def register_tools(app):
                     "workout_id": workout_id,
                     "message": f"Error deleting workout: {str(e)}"
                 })
+                stopped = should_stop(e)
 
-        total = len(results)
-        succeeded = sum(1 for r in results if r["status"] == "success")
-        return json.dumps({
-            "total": total,
-            "succeeded": succeeded,
-            "failed": total - succeeded,
-            "results": results
-        }, indent=2)
+        return json.dumps(batch_summary(results), indent=2)
 
     @app.tool()
     async def get_scheduled_workouts(start_date: str, end_date: str) -> str:
@@ -1617,10 +1667,20 @@ def register_tools(app):
              {"workout_id": 789012, "calendar_date": "2024-01-17"}]
         """
         results = []
+        stopped = False
         for item in schedules:
             workout_id = item.get("workout_id")
             calendar_date = item.get("calendar_date")
             workout_data = item.get("workout_data")
+
+            if stopped:
+                results.append({
+                    "status": "not_attempted",
+                    "workout_id": workout_id,
+                    "scheduled_date": calendar_date,
+                    "message": NOT_ATTEMPTED,
+                })
+                continue
 
             if calendar_date is None:
                 results.append({
@@ -1651,6 +1711,7 @@ def register_tools(app):
                 })
                 continue
 
+            uploaded = False
             try:
                 workout_name = None
 
@@ -1669,6 +1730,7 @@ def register_tools(app):
                         continue
                     workout_id = upload_result['workoutId']
                     workout_name = upload_result.get('workoutName')
+                    uploaded = True
 
                 # Garmin reports workoutId as an int; a string id ("123")
                 # would never match in the pre-check and get double-booked.
@@ -1719,22 +1781,24 @@ def register_tools(app):
                         "http_status": response.status_code,
                         "message": f"Failed to schedule workout: HTTP {response.status_code}"
                     })
+                    stopped = is_stop_status(response.status_code)
             except Exception as e:
-                results.append({
+                entry = {
                     "status": "error",
                     "workout_id": workout_id,
                     "scheduled_date": calendar_date,
                     "message": f"Error scheduling workout: {str(e)}"
-                })
+                }
+                if uploaded:
+                    entry["uploaded"] = True
+                    entry["hint"] = (
+                        "The workout is already in the library. Schedule it by this "
+                        "workout_id; sending workout_data again uploads a second copy."
+                    )
+                results.append(entry)
+                stopped = should_stop(e)
 
-        total = len(results)
-        succeeded = sum(1 for r in results if r["status"] == "success")
-        return json.dumps({
-            "total": total,
-            "succeeded": succeeded,
-            "failed": total - succeeded,
-            "results": results
-        }, indent=2)
+        return json.dumps(batch_summary(results), indent=2)
 
     @app.tool()
     async def reschedule_workout(scheduled_workout_id: int, calendar_date: str) -> str:
@@ -1860,7 +1924,15 @@ def register_tools(app):
             scheduled_workout_ids: List of calendar-entry ids from get_scheduled_workouts
         """
         results = []
+        stopped = False
         for scheduled_workout_id in scheduled_workout_ids:
+            if stopped:
+                results.append({
+                    "status": "not_attempted",
+                    "scheduled_workout_id": scheduled_workout_id,
+                    "message": NOT_ATTEMPTED,
+                })
+                continue
             try:
                 # See note in unschedule_workout: high-level call returns a dict,
                 # so rely on exceptions to signal failure.
@@ -1876,15 +1948,9 @@ def register_tools(app):
                     "scheduled_workout_id": scheduled_workout_id,
                     "message": f"Error unscheduling workout: {str(e)}"
                 })
+                stopped = should_stop(e)
 
-        total = len(results)
-        succeeded = sum(1 for r in results if r["status"] == "success")
-        return json.dumps({
-            "total": total,
-            "succeeded": succeeded,
-            "failed": total - succeeded,
-            "results": results
-        }, indent=2)
+        return json.dumps(batch_summary(results), indent=2)
 
     @app.tool()
     async def update_workout(workout_id: int, workout_data: dict) -> str:
@@ -1893,6 +1959,11 @@ def register_tools(app):
         Garmin replaces the whole workout, so start from
         get_workout_by_id(workout_id, raw=true), change what is needed and send
         all of it back. The format rules of upload_workout apply.
+
+        If the length of any step changes, the old estimatedDurationInSecs and
+        estimatedDistanceInMeters are dropped and Garmin works out new ones. It
+        can't for steps that end on reps or a lap press; set a new estimate
+        yourself for those.
 
         Args:
             workout_id: ID of the workout to change (from get_workouts)
@@ -1916,6 +1987,9 @@ def register_tools(app):
             _validate_end_condition_steps(workout_data)
             _validate_target_type_steps(workout_data)
             _validate_repeat_iterations(workout_data)
+            current = garmin_client.get_workout_by_id(workout_id)
+            if isinstance(current, dict):
+                _drop_stale_estimates(workout_data, current)
             tracker.sending()
             garmin_client.update_workout(workout_id, workout_data)
             tracker.committed()

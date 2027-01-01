@@ -7,6 +7,8 @@ to the existing upload_workout / schedule_workout endpoints.
 import json
 from typing import Any, Dict, List, Optional
 
+from garmin_mcp.request_errors import NOT_ATTEMPTED, is_stop_status, should_stop
+
 # The garmin_client will be set by the main file
 garmin_client = None
 
@@ -491,7 +493,7 @@ def build_strength_json(
                 group_steps.append({
                     "type": "ExecutableStepDTO",
                     "stepOrder": step_order + 2,
-                    "stepType": {"stepTypeId": 4, "stepTypeKey": "recovery"},
+                    "stepType": {"stepTypeId": 5, "stepTypeKey": "rest"},
                     "description": f"Rest {rest_seconds}s",
                     "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
                     "endConditionValue": float(rest_seconds),
@@ -522,7 +524,7 @@ def build_strength_json(
             steps.append({
                 "type": "ExecutableStepDTO",
                 "stepOrder": step_order,
-                "stepType": {"stepTypeId": 4, "stepTypeKey": "recovery"},
+                "stepType": {"stepTypeId": 5, "stepTypeKey": "rest"},
                 "description": f"Rest {rest_seconds}s",
                 "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
                 "endConditionValue": float(rest_seconds),
@@ -876,7 +878,8 @@ def register_tools(app):
         duplicating calendar entries).
 
         Each entry is handled on its own: an invalid or failing entry is
-        reported with status "failed" or "error" and the rest still run.
+        reported with status "failed" or "error" and the rest still run. After
+        a rate limit, login failure or outage the rest are "not_attempted".
         A successful entry includes scheduled_workout_id when Garmin returns
         the calendar-entry ID; pass it to unschedule_workout to remove the entry.
 
@@ -889,9 +892,19 @@ def register_tools(app):
         from garmin_mcp.workouts import _check_already_scheduled, _validate_date
 
         results = []
+        stopped = False
         for item in week:
             calendar_date = item.get("date")
             workout_id = item.get("workout_id")
+
+            if stopped:
+                results.append({
+                    "date": calendar_date,
+                    "workout_id": workout_id,
+                    "status": "not_attempted",
+                    "message": NOT_ATTEMPTED,
+                })
+                continue
 
             # Validate here: _check_already_scheduled swallows a bad date, which
             # would then be POSTed to Garmin as-is.
@@ -964,6 +977,7 @@ def register_tools(app):
                         "status": "failed",
                         "http_status": response.status_code,
                     })
+                    stopped = is_stop_status(response.status_code)
             except Exception as e:
                 results.append({
                     "date": calendar_date,
@@ -971,8 +985,10 @@ def register_tools(app):
                     "status": "error",
                     "message": f"Error scheduling workout: {str(e)}",
                 })
+                stopped = should_stop(e)
+        incomplete = any(entry["status"] == "not_attempted" for entry in results)
         return json.dumps({
-            "status": "complete",
+            "status": "stopped_early" if incomplete else "complete",
             "scheduled": results,
         }, indent=2)
 

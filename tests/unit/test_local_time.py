@@ -105,19 +105,6 @@ async def test_blood_pressure_library_sends_local_and_gmt_times(utc_host, monkey
 
 
 @pytest.mark.asyncio
-async def test_blood_pressure_without_timestamp_defaults_to_utc(client, monkeypatch):
-    monkeypatch.delenv("GARMIN_TZ", raising=False)
-
-    before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-    await _call(data_management, "set_blood_pressure", {"systolic": 120, "diastolic": 80, "pulse": 60})
-    after = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-
-    sent = datetime.datetime.fromisoformat(client.set_blood_pressure.call_args.kwargs["timestamp"])
-    assert sent.utcoffset() == datetime.timedelta(0)
-    assert before <= sent <= after
-
-
-@pytest.mark.asyncio
 async def test_blood_pressure_now_uses_configured_zone(client, monkeypatch):
     monkeypatch.setenv("GARMIN_TZ", "America/New_York")
     before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
@@ -207,6 +194,24 @@ async def test_body_composition_never_writes_wrong_dst_occurrence(client, monkey
                 assert _fit_instant(sent) == datetime.datetime(
                     2026, 11, 1, hour, 30, tzinfo=datetime.timezone.utc
                 ), text
+        finally:
+            host.undo()
+            time.tzset()
+
+
+def test_host_fallback_uses_the_offset_of_the_given_date(monkeypatch):
+    """Not today's offset, which is wrong on the other side of a DST change."""
+    monkeypatch.delenv("GARMIN_TZ", raising=False)
+    client = Mock()
+    # What garminconnect returns when it can't read the profile.
+    client.now.side_effect = lambda: datetime.datetime.now().astimezone()
+    with monkeypatch.context() as host:
+        host.setenv("TZ", "America/New_York")
+        time.tzset()
+        try:
+            for value, hours in (("2026-07-01T12:00", -4), ("2026-12-01T12:00", -5)):
+                dt = resolve_local_time(value, client)
+                assert dt.utcoffset() == datetime.timedelta(hours=hours)
         finally:
             host.undo()
             time.tzset()
@@ -389,3 +394,69 @@ async def test_weigh_in_with_both_timestamps_is_sent_unchanged(utc_host, weight_
     payload = garmin.client.post.call_args.kwargs["json"]
     assert payload["dateTimestamp"] == "2026-12-24T22:00:00.000"
     assert payload["gmtTimestamp"] == "2026-12-25T06:00:00.000"
+
+
+BP = {"systolic": 120, "diastolic": 80, "pulse": 60}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [
+    "2026-12-24T21:00:00",        # read in the profile's zone
+    "2026-12-25T02:00:00Z",       # converted to it
+    "2026-12-25T03:00:00+01:00",
+])
+async def test_blood_pressure_is_recorded_on_the_users_day(utc_host, sent):
+    garmin = _real_client(data_management, "America/New_York")
+
+    await _call(data_management, "set_blood_pressure", {**BP, "timestamp": sent})
+
+    payload = garmin.client.post.call_args.kwargs["json"]
+    assert payload["measurementTimestampLocal"] == "2026-12-24T21:00:00.000"
+    assert payload["measurementTimestampGMT"] == "2026-12-25T02:00:00.000"
+
+
+@pytest.mark.asyncio
+async def test_blood_pressure_without_timestamp_is_now_in_profile_zone(utc_host):
+    # UTC+14 all year, so the wall time always differs from the host's.
+    garmin = _real_client(data_management, "Pacific/Kiritimati")
+
+    await _call(data_management, "set_blood_pressure", BP)
+
+    payload = garmin.client.post.call_args.kwargs["json"]
+    local = datetime.datetime.fromisoformat(payload["measurementTimestampLocal"])
+    gmt = datetime.datetime.fromisoformat(payload["measurementTimestampGMT"])
+    assert local - gmt == datetime.timedelta(hours=14)
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    assert abs(now - gmt) < datetime.timedelta(minutes=1)
+
+
+@pytest.mark.asyncio
+async def test_blood_pressure_keeps_offset_if_profile_cannot_be_read(utc_host):
+    garmin = _real_client(data_management, "America/New_York")
+    garmin.client.connectapi.side_effect = Exception("unavailable")
+
+    await _call(data_management, "set_blood_pressure", {
+        **BP, "timestamp": "2026-12-24T21:00:00-05:00"
+    })
+
+    payload = garmin.client.post.call_args.kwargs["json"]
+    assert payload["measurementTimestampLocal"] == "2026-12-24T21:00:00.000"
+    assert payload["measurementTimestampGMT"] == "2026-12-25T02:00:00.000"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("date, utc", [
+    ("2026-10-12", (2026, 10, 11, 22, 0)),           # noon on the user's day
+    ("2026-10-12T07:30", (2026, 10, 11, 17, 30)),
+    ("2026-10-12T07:30:00Z", (2026, 10, 12, 7, 30)),  # same instant
+])
+async def test_body_composition_uses_profile_zone(utc_host, monkeypatch, date, utc):
+    garmin = _real_client(data_management, "Pacific/Kiritimati")
+    upload = Mock(return_value={})
+    monkeypatch.setattr(garmin, "add_body_composition", upload)
+
+    await _call(data_management, "add_body_composition", {"date": date, "weight": 70.0})
+
+    assert _fit_instant(upload.call_args.args[0]) == datetime.datetime(
+        *utc, tzinfo=datetime.timezone.utc
+    )
