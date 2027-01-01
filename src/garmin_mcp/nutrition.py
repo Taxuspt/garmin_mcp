@@ -67,12 +67,6 @@ def _writable_micronutrient_settings(settings, drop_null_goals=False):
     return body
 
 
-def _is_micronutrient_goal_rejection(exc):
-    """True when ``exc`` is Garmin refusing a micronutrient ``goalValue``."""
-    text = str(exc)
-    return "micronutrients" in text and "goalValue" in text
-
-
 def resolve_weight_goal_target_date(stored_target, date, target_date=None):
     """Decide which ``targetDate`` a nutrition-settings update should carry.
 
@@ -574,10 +568,12 @@ def register_tools(app):
                     "connectapi", url, json=_writable_micronutrient_settings(current), api=True
                 )
             except Exception as exc:
-                # A 400 on the micronutrient goals means nothing was written,
-                # so it is safe to send the settings once more without the
-                # entries that have no goal.
-                if not (_has_null_micronutrient_goals(current) and _is_micronutrient_goal_rejection(exc)):
+                # Garmin answers 400 when it refuses the zero goals. The client
+                # no longer carries the error body in the exception text, so go
+                # by the status: a 400 means nothing was written, which makes
+                # it safe to send the settings once more without the entries
+                # that have no goal. A 400 for any other reason fails again.
+                if not (_has_null_micronutrient_goals(current) and _has_http_status(exc, 400)):
                     raise
                 resp = garmin_client.client.put(
                     "connectapi",

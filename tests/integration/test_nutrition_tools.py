@@ -1801,10 +1801,9 @@ async def test_set_nutrition_daily_settings_drops_goalless_micronutrients_when_r
     more without the entries that have no goal."""
     mock_garmin_client.connectapi.return_value = _settings_with_micronutrients()
     mock_garmin_client.client.put.side_effect = [
-        Exception(
-            "API Error 400 - {'errors': [\"'updateSettings.arg3.micronutrientsSettings."
-            "micronutrients[1].goalValue' must be greater than 0\"]}"
-        ),
+        # garminconnect 0.3.22 puts only a short message in the exception,
+        # not Garmin's error body, so the status is all there is to go by.
+        _connection_error_with_status(400, "API Error 400"),
         {"calorieGoal": 1900, "macroGoals": {"carbs": 250, "fat": 65, "protein": 120}},
     ]
     result = await app_with_nutrition.call_tool(
@@ -1821,9 +1820,23 @@ async def test_set_nutrition_daily_settings_drops_goalless_micronutrients_when_r
 async def test_set_nutrition_daily_settings_does_not_retry_other_errors(
     app_with_nutrition, mock_garmin_client
 ):
-    """Only a micronutrient goalValue rejection is retried."""
+    """Only a 400 is retried; any other failure is reported as it is."""
     mock_garmin_client.connectapi.return_value = _settings_with_micronutrients()
-    mock_garmin_client.client.put.side_effect = Exception("API Error 400 - something else")
+    mock_garmin_client.client.put.side_effect = _connection_error_with_status(500, "API Error 500")
+    result = await app_with_nutrition.call_tool(
+        "set_nutrition_daily_settings", {"date": "2024-01-15", "calorie_goal": 1900}
+    )
+    assert "Error updating nutrition settings" in result[0][0].text
+    assert mock_garmin_client.client.put.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_set_nutrition_daily_settings_does_not_retry_400_without_null_goals(
+    app_with_nutrition, mock_garmin_client
+):
+    """A 400 is not retried when there is no goalless micronutrient to drop."""
+    mock_garmin_client.connectapi.return_value = deepcopy(_CURRENT_SETTINGS)
+    mock_garmin_client.client.put.side_effect = _connection_error_with_status(400, "API Error 400")
     result = await app_with_nutrition.call_tool(
         "set_nutrition_daily_settings", {"date": "2024-01-15", "calorie_goal": 1900}
     )
