@@ -33,6 +33,7 @@ ADDITIVE_TOOLS = frozenset(
         "create_z2_walk_workout",
         "log_custom_food",
         "log_food",
+        "push_course_to_device",
         "push_workout_to_device",
         "request_reload",
         "schedule_training_plan",
@@ -71,6 +72,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "download_course_gpx",
         "download_workout",
         "log_lifestyle_behavior",
+        "remove_device_message",
         "remove_gear_from_activity",
         "reschedule_workout",
         "set_activity_description",
@@ -122,6 +124,7 @@ IDEMPOTENT_TOOLS = frozenset(
         "download_course_gpx",
         "download_workout",
         "log_lifestyle_behavior",
+        "remove_device_message",
         "remove_gear_from_activity",
         "request_reload",
         "reschedule_workout",
@@ -161,6 +164,7 @@ LOCAL_ONLY_TOOLS = frozenset({"set_fit_download_dir", "preview_cycling_workout"}
 # registered tool list and fails when upstream adds a tool.
 READ_ONLY_TOOLS = frozenset(
     {
+        "get_device_message_queue",
         "validate_workout_structure",
         "count_activities",
         "preview_cycling_workout",
