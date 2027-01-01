@@ -6,6 +6,7 @@ import asyncio
 import copy
 import functools
 import inspect
+import math
 import os
 import sys
 import base64
@@ -40,6 +41,7 @@ from garmin_mcp import jet_lag
 from garmin_mcp import activity_analysis
 from garmin_mcp import calendar_events
 from garmin_mcp.tool_annotations import annotations_for
+from garmin_mcp.tool_deadline import ToolDeadlineExceeded, remaining, tool_deadline
 from garmin_mcp.tool_profiles import resolve_tool_profile
 from garmin_mcp.write_errors import _upstream
 
@@ -134,25 +136,48 @@ _VALID_TRANSPORTS = ("stdio", "streamable-http", "sse")
 # disable the bound entirely.
 _DEFAULT_CALL_TIMEOUT = 90.0
 
+# Default limit (seconds) for a whole tool call, which may make many requests.
+# Leaves room below the ~4 min client timeout to return a partial result.
+_DEFAULT_TOOL_TIMEOUT = 180.0
 
-def _resolve_call_timeout() -> float:
-    """Read GARMIN_MCP_CALL_TIMEOUT; fall back to the default on bad/absent input.
+# A request sent just before the tool call's deadline still gets this long
+# (garminconnect's own HTTP timeout), so a write is not abandoned after a
+# second and left in doubt.
+_MIN_REQUEST_TIME = 15.0
 
-    A value <= 0 disables the timeout (returns 0.0).
+
+def _timeout_from_env(name: str, default: float) -> float:
+    """Read a timeout in seconds; <= 0 disables it (returns 0.0).
+
+    Values a thread cannot wait for (inf, nan, huge) are invalid too.
     """
-    raw = os.getenv("GARMIN_MCP_CALL_TIMEOUT")
+    raw = os.getenv(name)
     if raw is None or not raw.strip():
-        return _DEFAULT_CALL_TIMEOUT
+        return default
     try:
         value = float(raw)
+        if math.isnan(value) or value > threading.TIMEOUT_MAX:
+            raise ValueError
     except (TypeError, ValueError):
-        print(
-            f"Invalid GARMIN_MCP_CALL_TIMEOUT {raw!r}; using default "
-            f"{_DEFAULT_CALL_TIMEOUT}s.",
-            file=sys.stderr,
-        )
-        return _DEFAULT_CALL_TIMEOUT
+        print(f"Invalid {name} {raw!r}; using default {default}s.", file=sys.stderr)
+        return default
     return value if value > 0 else 0.0
+
+
+def _resolve_call_timeout() -> float:
+    """Read GARMIN_MCP_CALL_TIMEOUT; fall back to the default on bad/absent input."""
+    return _timeout_from_env("GARMIN_MCP_CALL_TIMEOUT", _DEFAULT_CALL_TIMEOUT)
+
+
+def _resolve_tool_timeout() -> float:
+    """Read GARMIN_MCP_TOOL_TIMEOUT, the limit for a whole tool call.
+
+    The default respects a customised request limit: it is off when that is
+    off, and never shorter than a single request may take.
+    """
+    call_timeout = _resolve_call_timeout()
+    default = max(_DEFAULT_TOOL_TIMEOUT, call_timeout) if call_timeout else 0.0
+    return _timeout_from_env("GARMIN_MCP_TOOL_TIMEOUT", default)
 
 
 class _GarminProxy:
@@ -229,7 +254,23 @@ class _GarminProxy:
                 raise type(exc)(full_msg) from exc
 
         def _call(*args, **kwargs):
-            if not self._timeout:
+            # The request gets its own limit or what is left of the tool
+            # call's (at least _MIN_REQUEST_TIME), whichever is shorter.
+            left = remaining()
+            if left == 0:
+                raise ToolDeadlineExceeded(
+                    f"The tool call ran out of time, so Garmin request '{name}' "
+                    f"was not sent. Ask for less at once. (Adjust with "
+                    f"GARMIN_MCP_TOOL_TIMEOUT, or set it to 0 to disable the limit.)",
+                    sent=False,
+                )
+            timeout = self._timeout
+            deadline_first = False
+            if left is not None:
+                left = max(left, _MIN_REQUEST_TIME)
+                if not timeout or left < timeout:
+                    timeout, deadline_first = left, True
+            if not timeout:
                 return _invoke(*args, **kwargs)
 
             # Run on a daemon thread and join with a timeout. The worker's
@@ -247,8 +288,17 @@ class _GarminProxy:
                 target=_worker, name=f"garmin-call:{name}", daemon=True
             )
             worker.start()
-            worker.join(self._timeout)
+            worker.join(timeout)
             if worker.is_alive():
+                if deadline_first:
+                    raise ToolDeadlineExceeded(
+                        f"The tool call ran out of time while waiting for Garmin "
+                        f"request '{name}', which was abandoned. For a change, "
+                        f"first check whether it was saved. (Adjust with "
+                        f"GARMIN_MCP_TOOL_TIMEOUT, or set it to 0 to disable the "
+                        f"limit.)",
+                        sent=True,
+                    )
                 raise TimeoutError(
                     f"Garmin request '{name}' did not return within "
                     f"{self._timeout:g}s and was abandoned. This is usually a "
@@ -398,9 +448,10 @@ class _PendingGarminClient:
         return "failed" if self._login_error is not None else "ready"
 
     def __getattr__(self, name):
-        if not self._ready.wait(self._timeout if self._timeout else None):
+        limits = [t for t in (self._timeout or None, remaining()) if t is not None]
+        if not self._ready.wait(min(limits, default=None)):
             raise RuntimeError(
-                f"Garmin login did not finish within {self._timeout:g}s. "
+                f"Garmin login did not finish within {min(limits):.0f}s. "
                 "Run 'garmin-mcp-auth' to verify your credentials, then "
                 "restart the server."
             )
@@ -481,17 +532,24 @@ def _off_event_loop(fn):
     up to GARMIN_MCP_CALL_TIMEOUT. FastMCP awaits the tool coroutine on its
     own event loop, so that join stalled every other request, including the
     MCP ping, for the length of the Garmin call (#338). The coroutine is
-    driven to completion on a worker thread instead. The proxy's timeout is
-    unchanged, and tools keep their signature and docstring for the schema.
+    driven to completion on a worker thread instead. Tools keep their
+    signature and docstring for the schema.
+
+    The tool call's overall deadline starts here, before waiting for a thread,
+    because the client's own timeout is already running. anyio copies the
+    context, and with it the deadline, to the worker thread.
     """
     if not inspect.iscoroutinefunction(fn):
         return fn
 
+    tool_timeout = _resolve_tool_timeout()
+
     @functools.wraps(fn)
     async def run_off_loop(*args, **kwargs):
-        return await anyio.to_thread.run_sync(
-            lambda: asyncio.run(fn(*args, **kwargs))
-        )
+        with tool_deadline(tool_timeout):
+            return await anyio.to_thread.run_sync(
+                lambda: asyncio.run(fn(*args, **kwargs))
+            )
 
     return run_off_loop
 
