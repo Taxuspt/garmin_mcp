@@ -1750,6 +1750,100 @@ async def test_set_nutrition_daily_settings_updates_all_fields(app_with_nutritio
     assert original == _CURRENT_SETTINGS
 
 
+# Shape of ``micronutrientsSettings`` as Garmin returns it: micronutrients the
+# user does not track have no goalValue, and Garmin rejects that null on write.
+_MICRONUTRIENT_SETTINGS = {
+    "isTrackingEnabled": True,
+    "micronutrients": [
+        {"name": "Fiber", "key": "fiber", "unit": "g", "goalValue": 30.0, "enabled": True, "displayOrder": 0},
+        {"name": "Iron", "key": "iron", "unit": "mg", "goalValue": None, "enabled": False, "displayOrder": 1},
+        {"name": "Calcium", "key": "calcium", "unit": "mg", "enabled": False, "displayOrder": 2},
+    ],
+}
+
+
+def _settings_with_micronutrients():
+    settings = deepcopy(_CURRENT_SETTINGS)
+    settings["micronutrientsSettings"] = deepcopy(_MICRONUTRIENT_SETTINGS)
+    return settings
+
+
+@pytest.mark.asyncio
+async def test_set_nutrition_daily_settings_fills_null_micronutrient_goals(
+    app_with_nutrition, mock_garmin_client
+):
+    """Untracked micronutrients come back with a null goalValue that Garmin
+    refuses on write, so the PUT sends 0.0 for them and leaves the rest alone."""
+    original = _settings_with_micronutrients()
+    mock_garmin_client.connectapi.return_value = original
+    mock_garmin_client.client.put.return_value = {
+        "calorieGoal": 1900,
+        "macroGoals": {"carbs": 250, "fat": 65, "protein": 120},
+    }
+    result = await app_with_nutrition.call_tool(
+        "set_nutrition_daily_settings", {"date": "2024-01-15", "calorie_goal": 1900}
+    )
+    assert json.loads(result[0][0].text)["status"] == "updated"
+    sent = mock_garmin_client.client.put.call_args.kwargs["json"]
+    assert sent["calorieGoal"] == 1900
+    assert [m.get("goalValue") for m in sent["micronutrientsSettings"]["micronutrients"]] == [30.0, 0.0, 0.0]
+    assert [m["key"] for m in sent["micronutrientsSettings"]["micronutrients"]] == ["fiber", "iron", "calcium"]
+    assert mock_garmin_client.client.put.call_count == 1
+    # The settings read from Garmin are not modified in place.
+    assert original == _settings_with_micronutrients()
+
+
+@pytest.mark.asyncio
+async def test_set_nutrition_daily_settings_drops_goalless_micronutrients_when_refused(
+    app_with_nutrition, mock_garmin_client
+):
+    """If Garmin still refuses the micronutrient goals, the update is sent once
+    more without the entries that have no goal."""
+    mock_garmin_client.connectapi.return_value = _settings_with_micronutrients()
+    mock_garmin_client.client.put.side_effect = [
+        # garminconnect 0.3.22 puts only a short message in the exception,
+        # not Garmin's error body, so the status is all there is to go by.
+        _connection_error_with_status(400, "API Error 400"),
+        {"calorieGoal": 1900, "macroGoals": {"carbs": 250, "fat": 65, "protein": 120}},
+    ]
+    result = await app_with_nutrition.call_tool(
+        "set_nutrition_daily_settings", {"date": "2024-01-15", "calorie_goal": 1900}
+    )
+    assert json.loads(result[0][0].text)["status"] == "updated"
+    assert mock_garmin_client.client.put.call_count == 2
+    retried = mock_garmin_client.client.put.call_args.kwargs["json"]
+    assert retried["micronutrientsSettings"]["micronutrients"] == [_MICRONUTRIENT_SETTINGS["micronutrients"][0]]
+    assert retried["calorieGoal"] == 1900
+
+
+@pytest.mark.asyncio
+async def test_set_nutrition_daily_settings_does_not_retry_other_errors(
+    app_with_nutrition, mock_garmin_client
+):
+    """Only a 400 is retried; any other failure is reported as it is."""
+    mock_garmin_client.connectapi.return_value = _settings_with_micronutrients()
+    mock_garmin_client.client.put.side_effect = _connection_error_with_status(500, "API Error 500")
+    result = await app_with_nutrition.call_tool(
+        "set_nutrition_daily_settings", {"date": "2024-01-15", "calorie_goal": 1900}
+    )
+    assert "Error updating nutrition settings" in result[0][0].text
+    assert mock_garmin_client.client.put.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_set_nutrition_daily_settings_does_not_retry_400_without_null_goals(
+    app_with_nutrition, mock_garmin_client
+):
+    """A 400 is not retried when there is no goalless micronutrient to drop."""
+    mock_garmin_client.connectapi.return_value = deepcopy(_CURRENT_SETTINGS)
+    mock_garmin_client.client.put.side_effect = _connection_error_with_status(400, "API Error 400")
+    result = await app_with_nutrition.call_tool(
+        "set_nutrition_daily_settings", {"date": "2024-01-15", "calorie_goal": 1900}
+    )
+    assert "Error updating nutrition settings" in result[0][0].text
+    assert mock_garmin_client.client.put.call_count == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value", [True, False])
 async def test_set_nutrition_daily_settings_sets_auto_calorie_adjustment(
