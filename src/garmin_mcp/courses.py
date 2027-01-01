@@ -16,10 +16,10 @@ import os
 import pathlib
 import random
 import sys
-from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 from xml.sax.saxutils import escape
 
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from garmin_mcp.activity_analysis import _resolve_download_dir
 from garmin_mcp.write_errors import WriteTracker
@@ -234,12 +234,19 @@ _COURSE_POINT_DURATION_MAX_MINUTES = 359999 // 60
 _COURSE_NAME_MAX = 128
 _COURSE_DESCRIPTION_MAX = 512
 
+# Straight legs get a point this often, so the climb between waypoints counts.
+_FREEHAND_SPACING_M = 50.0
+_FREEHAND_MAX_POINTS = 2000
+
+LatLon = Annotated[List[float], Field(min_length=2, max_length=2)]
 CourseName = Annotated[str, Field(min_length=1, max_length=_COURSE_NAME_MAX)]
 CourseDescription = Annotated[Optional[str], Field(max_length=_COURSE_DESCRIPTION_MAX)]
 
 
 class Waypoint(BaseModel):
     """A route waypoint; with a name it is also a course point on the watch."""
+
+    model_config = ConfigDict(extra="forbid")
 
     latitude: float = Field(
         ge=-90, le=90, validation_alias=AliasChoices("latitude", "lat")
@@ -441,15 +448,64 @@ def _route_summary(points: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def _elevation_warning(points: List[Dict[str, Any]]) -> Dict[str, str]:
-    """A warning to merge into the result when the climb is not complete."""
-    missing = sum(p.get("elevation") is None for p in points)
+def _straight_legs(stops: List[Dict[str, Any]]) -> tuple:
+    """Points along straight legs between the stops, and each stop's index in them.
+
+    The elevation service only answers for the points it is sent, so a leg
+    that is just its two ends would miss a hill between them.
+    """
+    lengths = [_haversine(a, b) for a, b in zip(stops, stops[1:])]
+    spacing = max(_FREEHAND_SPACING_M, sum(lengths) / _FREEHAND_MAX_POINTS)
+    points = [{"latitude": stops[0]["latitude"], "longitude": stops[0]["longitude"]}]
+    stop_indexes = [0]
+    for start, end, length in zip(stops, stops[1:], lengths):
+        steps = max(1, math.ceil(length / spacing))
+        rise = end["latitude"] - start["latitude"]
+        # The short way round, also across the 180th meridian.
+        run = (end["longitude"] - start["longitude"] + 180) % 360 - 180
+        for step in range(1, steps):
+            longitude = start["longitude"] + run * step / steps
+            points.append(
+                {
+                    "latitude": start["latitude"] + rise * step / steps,
+                    "longitude": (longitude + 180) % 360 - 180,
+                }
+            )
+        points.append({"latitude": end["latitude"], "longitude": end["longitude"]})
+        stop_indexes.append(len(points) - 1)
+    return points, stop_indexes
+
+
+def _fill_elevation_gaps(points: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Fill missing elevations in place from the nearest known points.
+
+    Garmin has no elevation for some places, such as open water, and a course
+    point without one would be stored as 0 m. Returns a warning to merge into
+    the result, or an empty dict when nothing was missing.
+    """
+    known = [i for i, p in enumerate(points) if p.get("elevation") is not None]
+    if not known:
+        raise ValueError("Garmin returned no elevation for this route, so it was not saved")
+    missing = len(points) - len(known)
     if not missing:
         return {}
+    distances = [0.0]
+    for a, b in zip(points, points[1:]):
+        distances.append(distances[-1] + _haversine(a, b))
+    for i in range(known[0]):
+        points[i]["elevation"] = points[known[0]]["elevation"]
+    for i in range(known[-1] + 1, len(points)):
+        points[i]["elevation"] = points[known[-1]]["elevation"]
+    for left, right in zip(known, known[1:]):
+        low, high = points[left]["elevation"], points[right]["elevation"]
+        span = distances[right] - distances[left]
+        for i in range(left + 1, right):
+            share = (distances[i] - distances[left]) / span if span else 0.0
+            points[i]["elevation"] = low + (high - low) * share
     return {
         "warning": (
-            f"Garmin returned no elevation for {missing} of {len(points)} points, "
-            "so the climb is incomplete."
+            f"Garmin returned no elevation for {missing} of {len(points)} points. They "
+            "were filled in from the points around them, so the climb is an estimate."
         )
     }
 
@@ -866,7 +922,7 @@ def register_tools(app):
     @app.tool()
     async def create_course_from_waypoints(
         waypoints: Annotated[
-            List[Union[Tuple[float, float], Waypoint]],
+            List[Union[LatLon, Waypoint]],
             Field(min_length=2, max_length=_MAX_WAYPOINTS),
         ],
         course_name: CourseName,
@@ -904,7 +960,8 @@ def register_tools(app):
             route_type: popular (Garmin's popularity routing, the Creator's
                 default), most_direct (shortest along roads), least_elevation,
                 free_flow (cycling only: fewer stops and turns) or freehand
-                (straight lines between the waypoints, no routing).
+                (straight lines between the waypoints, no routing; the climb
+                follows the ground under the lines).
             avoid_unpaved_roads: Avoid unpaved roads.
             avoid_high_traffic_roads: Avoid high-traffic roads.
             avoid_road_closures: Avoid known road closures.
@@ -926,8 +983,7 @@ def register_tools(app):
             stops = _parse_waypoints(waypoints)
 
             if route_type == "freehand":
-                points = [{"latitude": p["latitude"], "longitude": p["longitude"]} for p in stops]
-                stop_indexes = list(range(len(stops)))
+                points, stop_indexes = _straight_legs(stops)
             else:
                 avoid = _avoid_params(
                     avoid_unpaved_roads, avoid_high_traffic_roads, avoid_road_closures
@@ -943,6 +999,7 @@ def register_tools(app):
                     points.extend(leg)
                     stop_indexes.append(len(points) - 1)
             points = _with_elevation(garmin_client, points)
+            warning = _fill_elevation_gaps(points)
             course_points = _course_points(stops, stop_indexes, points)
 
             if not save:
@@ -951,7 +1008,7 @@ def register_tools(app):
                         "status": "preview",
                         "name": course_name,
                         **_route_summary(points),
-                        **_elevation_warning(points),
+                        **warning,
                         "course_points": [
                             {
                                 "name": p["name"],
@@ -973,7 +1030,6 @@ def register_tools(app):
                     },
                     indent=2,
                 )
-            warning = _elevation_warning(points)
             result = _save_course(
                 garmin_client,
                 tracker,
@@ -1103,6 +1159,7 @@ def register_tools(app):
                 }
                 for p in loops[alternative - 1]["geoPoints"]
             ]
+            warning = _fill_elevation_gaps(points)
             chosen = loops[alternative - 1]
             result = _save_course(
                 garmin_client,
@@ -1114,8 +1171,7 @@ def register_tools(app):
                 elevation_gain=chosen.get("elevationGainMeter"),
                 elevation_loss=chosen.get("elevationLossMeter"),
             )
-            result["direction"] = direction
-            return json.dumps(result, indent=2)
+            return json.dumps({**result, "direction": direction, **warning}, indent=2)
         except Exception as e:
             return tracker.error(e)
 
