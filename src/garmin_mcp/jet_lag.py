@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from pydantic import Field
 from typing_extensions import TypedDict
 
+from garmin_mcp.local_time import user_today
 from garmin_mcp.write_errors import WriteTracker
 
 # The garmin_client will be set by the main file
@@ -260,9 +261,10 @@ def register_tools(app):
             date: Date in YYYY-MM-DD format (default: today)
         """
         try:
+            date = date or user_today(garmin_client).isoformat()
             status = garmin_client.get_jetlag_status(date)
             if not status:
-                return f"No jet lag data for {date or 'today'}."
+                return f"No jet lag data for {date}."
             return json.dumps(_curate_status(status), indent=2)
         except Exception as e:
             return f"Error retrieving jet lag status: {str(e)}"

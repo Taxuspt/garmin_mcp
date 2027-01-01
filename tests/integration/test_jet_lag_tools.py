@@ -1,5 +1,6 @@
 """Integration tests for the jet_lag module MCP tools, with a mocked Garmin client."""
 import json
+from datetime import date
 
 import pytest
 from mcp.server.fastmcp import FastMCP
@@ -78,9 +79,15 @@ async def test_get_status(app, mock_garmin_client):
 
 
 @pytest.mark.asyncio
-async def test_get_status_empty(app, mock_garmin_client):
+async def test_get_status_empty(app, mock_garmin_client, monkeypatch):
+    """The message names the day that was read when date defaults to today."""
+    monkeypatch.setattr(jet_lag, "user_today", lambda client: date(2026, 10, 21))
     mock_garmin_client.get_jetlag_status.return_value = {}
-    assert await _call(app, "get_jet_lag_status", {}) == "No jet lag data for today."
+
+    text = await _call(app, "get_jet_lag_status", {})
+
+    assert text == "No jet lag data for 2026-10-21."
+    mock_garmin_client.get_jetlag_status.assert_called_once_with("2026-10-21")
 
 
 @pytest.mark.asyncio

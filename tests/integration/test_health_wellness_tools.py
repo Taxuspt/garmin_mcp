@@ -2152,6 +2152,22 @@ async def test_get_lifestyle_behaviors(app_with_health_wellness, lifestyle):
 
 
 @pytest.mark.asyncio
+async def test_get_lifestyle_behaviors_none_tracked(app_with_health_wellness, mock_garmin_client):
+    """Untracked behaviors exist, so the message must not say there are none."""
+    mock_garmin_client.get_lifestyle_behaviors.return_value = [
+        {"behaviorId": 1, "name": "Example", "tracked": False}
+    ]
+
+    text = await _lifestyle_call(app_with_health_wellness, "get_lifestyle_behaviors")
+    assert "are tracked on" in text
+    assert "tracked_only=false" in text
+
+    mock_garmin_client.get_lifestyle_behaviors.return_value = []
+    text = await _lifestyle_call(app_with_health_wellness, "get_lifestyle_behaviors")
+    assert "No lifestyle behaviors found" in text
+
+
+@pytest.mark.asyncio
 async def test_get_lifestyle_behaviors_exception(app_with_health_wellness, mock_garmin_client):
     mock_garmin_client.get_lifestyle_behaviors.side_effect = Exception("API Error")
 
