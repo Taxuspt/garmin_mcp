@@ -174,6 +174,7 @@ WORKOUTS_TOOLS = CORE_TOOLS | frozenset(
         "schedule_training_plan",
         "search_training_plans",
         "update_workout",
+        "reschedule_workout",
         "get_workout_by_id",
         "get_workouts",
         "schedule_workout",
